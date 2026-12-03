@@ -5606,6 +5606,11 @@
     } catch (e) { console.warn('tickets', e); } finally { ticketPollBusy = false; }
   }
   setInterval(pollTickets, 60000);
+  // Liderança: a cada 2 minutos confere se algum evento foi para "Passados" sem presença registrada
+  setInterval(async () => {
+    if (document.hidden || !state.user || !isOfficer()) return;
+    try { await loadBell(); renderBell(); } catch (e) { console.warn('sininho', e); }
+  }, 120000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollTickets(); });
   const ownerLabel = (t) => (t.assigned_to === state.user.id ? 'Com você' : `Responsável: ${nameOf(t.assigned_to)}`);
   function ticketAuthorLabel(t) {
@@ -9830,11 +9835,12 @@
       if (can('attendance')) {
         const since = Date.now() - BELL_ATT_DAYS * 86400e3;
         const seen = new Set();
-        [...state.bellPast, ...state.bellUp].filter((ev) => hasStarted(ev) && Date.parse(ev.starts_at) >= since && !(ev.attendance || []).length)
+        // Quando o evento vai para "Passados" (20 min depois do início) e a presença ainda não foi registrada
+        [...state.bellPast, ...state.bellUp].filter((ev) => !isOpen(ev) && Date.parse(ev.starts_at) >= since && !(ev.attendance || []).length)
           .sort((a, b) => Date.parse(b.starts_at) - Date.parse(a.starts_at))
           .forEach((ev) => {
             if (seen.has(ev.id)) return; seen.add(ev.id);
-            lead.push({ icon: '✅', text: `Registrar presença: <b>${esc(ev.title)}</b>`, sub: esc(fmtWhenShort(ev.starts_at)), href: `#/evento/${ev.id}` });
+            lead.push({ icon: '📋', text: `Registrar presença: <b>${esc(ev.title)}</b>`, sub: `${esc(fmtWhenShort(ev.starts_at))} · o evento já foi para Passados`, href: `#/evento/${ev.id}` });
           });
       }
       (state.recruits || []).filter((r) => canApproveRecruit(r) && !isMyRecruit(r)).forEach((r) => {
@@ -9878,27 +9884,35 @@
     const active = {};
     current.forEach((i) => {
       const k = bellKey(i);
-      active[k] = { icon: i.icon, text: i.text, sub: i.sub || '', href: i.href, at: log.active?.[k]?.at || now };
+      active[k] = { icon: i.icon, text: i.text, sub: i.sub || '', href: i.href, grp: i.grp || 'mine', at: log.active?.[k]?.at || now };
     });
     // O que estava nas pendências e saiu vai para as últimas notificações
     let recent = (log.recent || []).filter((r) => !active[r.k]);
     Object.entries(log.active || {}).forEach(([k, i]) => { if (!active[k]) recent = [{ ...i, k, done: now }, ...recent.filter((r) => r.k !== k)]; });
-    recent = recent.sort((a, b) => b.at - a.at).slice(0, BELL_RECENT_MAX);
+    // As últimas 4 de cada aba (Pra você e Liderança)
+    recent = recent.sort((a, b) => b.at - a.at);
+    recent = [...recent.filter((r) => (r.grp || 'mine') === 'mine').slice(0, BELL_RECENT_MAX), ...recent.filter((r) => r.grp === 'lead').slice(0, BELL_RECENT_MAX)];
     try { localStorage.setItem(bellLogKey(), JSON.stringify({ active, recent })); } catch { /* ignora */ }
     return recent;
   }
 
+  let bellTab = null; // aba do sininho: 'mine' (Pra você) ou 'lead' (Liderança)
   function renderBell() {
     updateHelpFab();
     const wrap = $('#bell-wrap');
     if (!wrap) return;
     const { mine, lead } = bellItems();
     const total = mine.length + lead.length;
-    const recent = bellHistory([...mine, ...lead]);
+    const recent = bellHistory([...mine.map((i) => ({ ...i, grp: 'mine' })), ...lead.map((i) => ({ ...i, grp: 'lead' }))]);
+    const staffTabs = isOfficer();
+    // Aba aberta: a escolhida; na primeira vez, a que tem pendências (Pra você primeiro)
+    if (!staffTabs) bellTab = 'mine';
+    else if (!bellTab) bellTab = mine.length || !lead.length ? 'mine' : 'lead';
     const oldRow = (i) => `<a class="bell-item old" href="${esc(i.href)}">
         <span class="bell-ic" aria-hidden="true">${i.icon}</span>
         <span class="bell-tx"><span>${i.text}</span><span class="muted small">${i.sub ? `${i.sub} · ` : ''}${esc(fmtWhenShort(new Date(i.at).toISOString()))}</span></span></a>`;
-    const history = recent.length ? `<div class="bell-group bell-recent"><div class="bell-gt">🕘 Últimas notificações</div>${recent.map(oldRow).join('')}</div>` : '';
+    const recentTab = recent.filter((r) => (r.grp || 'mine') === bellTab);
+    const history = recentTab.length ? `<div class="bell-group bell-recent"><div class="bell-gt">🕘 Últimas notificações</div>${recentTab.map(oldRow).join('')}</div>` : '';
     const row = (i) => `<a class="bell-item" href="${i.href}"${i.sup ? ` data-sup="${i.sup}"` : ''}>
         <span class="bell-ic" aria-hidden="true">${i.icon}</span>
         <span class="bell-tx"><span>${i.text}</span>${i.sub ? `<span class="muted small">${i.sub}</span>` : ''}</span></a>`;
@@ -9908,10 +9922,19 @@
         <span aria-hidden="true">🔔</span>${total ? `<span class="bell-count">${total > 99 ? '99+' : total}</span>` : ''}</button>
       <div class="bell-pop" ${bellOpen ? '' : 'hidden'}>
         <div class="bell-head">Pendências ${total ? `<span class="bell-total">${total}</span>` : ''}</div>
-        ${total ? group('Para você', mine) + group('Liderança', lead) : '<p class="bell-empty muted">✨ Tudo em dia! Nenhuma pendência.</p>'}
+        ${staffTabs ? `<div class="bell-tabs" role="tablist">
+            <button type="button" role="tab" data-btab="mine" class="${bellTab === 'mine' ? 'on' : ''}" aria-selected="${bellTab === 'mine'}">👤 Pra você${mine.length ? ` <span class="bell-tc">${mine.length}</span>` : ''}</button>
+            <button type="button" role="tab" data-btab="lead" class="${bellTab === 'lead' ? 'on' : ''}" aria-selected="${bellTab === 'lead'}">🛡 Liderança${lead.length ? ` <span class="bell-tc">${lead.length}</span>` : ''}</button>
+          </div>` : ''}
+        ${(() => {
+          const list = bellTab === 'lead' ? lead : mine;
+          return list.length ? `<div class="bell-group">${staffTabs ? '' : '<div class="bell-gt">Pra você</div>'}${list.map(row).join('')}</div>`
+            : `<p class="bell-empty muted">✨ ${bellTab === 'lead' ? 'Nenhuma pendência da liderança.' : 'Tudo em dia! Nenhuma pendência para você.'}</p>`;
+        })()}
         ${history}
       </div>`;
     $('#btn-bell').addEventListener('click', (e) => { e.stopPropagation(); bellOpen = !bellOpen; renderBell(); });
+    wrap.querySelectorAll('[data-btab]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); bellTab = b.dataset.btab; renderBell(); }));
     wrap.querySelectorAll('.bell-item').forEach((a) => a.addEventListener('click', () => {
       if (a.dataset.sup) { const [v, who] = a.dataset.sup.split(':'); SUP.view = v; if (who) SUP.me = who === 'me'; }
       bellOpen = false;

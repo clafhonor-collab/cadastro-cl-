@@ -1812,3 +1812,12 @@ fieldset.invalid { border-color: #ef4444; }
   .past-filters .seg.rc-filter { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .past-filters .search { flex-basis: 100%; }
 }
+
+/* ---------- Sininho: abas Pra você / Liderança ---------- */
+.bell-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 2px 10px 6px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.bell-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font: inherit; font-size: .88rem; font-weight: 600; cursor: pointer; }
+.bell-tabs button.on { background: var(--accent); color: #fff; }
+.bell-tabs button:not(.on):hover { color: var(--text); }
+.bell-tc { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--fire, #e2401c); color: #fff; font-size: .72rem; line-height: 18px; text-align: center; }
+.bell-tabs button.on .bell-tc { background: rgba(0, 0, 0, .3); }
