@@ -6107,6 +6107,91 @@
     g.fillText(location.host || 'forhonorcla.com.br', W / 2, H - 62);
     return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('Não foi possível gerar a imagem'))), 'image/png'));
   }
+  // ---------- Divulgar um sorteio aberto: imagem com QR Code e link para se inscrever ----------
+  const raffleUrl = () => `${location.origin}${location.pathname}#/sorteio`;
+  function raffleInviteText(r) {
+    return [`*🎟️ Sorteio do ${CFG.clanName || 'clã'}*`, `Prêmio: *${prizeText(r)}*${r.winners_count > 1 ? ` (${r.winners_count} ganhadores, 1 item para cada)` : ''}`,
+      `📅 ${fmtDraw(r.draw_at)}`, '',
+      'Para concorrer: inscreva-se no site e tenha presença registrada nas duas Guerras das Sombras da semana.', '',
+      `👉 Participe: ${raffleUrl()}`].join('\n');
+  }
+  async function raffleInviteImage(r) {
+    const url = raffleUrl();
+    const qr = (await loadQrLib())(0, 'M');
+    qr.addData(url); qr.make();
+    try { await Promise.all(['700 64px Cinzel', '400 36px Inter', '600 36px Inter', '700 36px Inter'].map((f) => document.fonts.load(f))); } catch { /* usa a fonte padrão */ }
+    const W = 1080; const H = 1350;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#2a1a0a'); bg.addColorStop(0.55, '#140c07'); bg.addColorStop(1, '#0b0605');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    const glow = g.createRadialGradient(W / 2, 220, 40, W / 2, 220, 700);
+    glow.addColorStop(0, 'rgba(255,122,47,.28)'); glow.addColorStop(1, 'rgba(255,122,47,0)');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+    g.strokeStyle = 'rgba(220,170,82,.6)'; g.lineWidth = 4; g.strokeRect(28, 28, W - 56, H - 56);
+    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    g.fillStyle = '#dcaa52'; g.font = '700 46px Cinzel, serif';
+    g.fillText((CFG.clanName || 'Clã').toUpperCase(), W / 2, 104);
+    g.fillStyle = '#ffffff'; g.font = '700 76px Cinzel, serif';
+    g.fillText('🎟️ SORTEIO', W / 2, 196);
+    g.fillStyle = '#c9b29a'; g.font = '600 32px Inter, sans-serif';
+    g.fillText('PRÊMIO', W / 2, 268);
+    g.fillStyle = '#f5d78a'; g.font = '700 54px Inter, sans-serif';
+    const prize = wrapLines(g, prizeText(r), W - 180, 2);
+    prize.forEach((l, i) => g.fillText(l, W / 2, 334 + i * 62));
+    let y = 334 + (prize.length - 1) * 62;
+    if (r.winners_count > 1) { g.fillStyle = '#c9b29a'; g.font = '400 30px Inter, sans-serif'; y += 48; g.fillText(`${r.winners_count} ganhadores · 1 item para cada`, W / 2, y); }
+    g.fillStyle = '#ffffff'; g.font = '600 38px Inter, sans-serif'; y += 66;
+    g.fillText(`📅 ${fmtDraw(r.draw_at)}`, W / 2, y);
+    g.fillStyle = '#c9b29a'; g.font = '400 30px Inter, sans-serif'; y += 58;
+    wrapLines(g, 'Inscreva-se no site e tenha presença nas duas Guerras das Sombras da semana.', W - 220, 2).forEach((l, i) => g.fillText(l, W / 2, y + i * 40));
+    // QR Code
+    const box = 380; const bx = (W - box) / 2; const by = H - box - 190;
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.roundRect ? g.roundRect(bx, by, box, box, 24) : g.rect(bx, by, box, box); g.fill();
+    const n = qr.getModuleCount(); const quiet = 24; const cell = Math.floor((box - quiet * 2) / n); const off = (box - cell * n) / 2;
+    g.fillStyle = '#0b0605';
+    for (let rr = 0; rr < n; rr++) for (let k = 0; k < n; k++) if (qr.isDark(rr, k)) g.fillRect(bx + off + k * cell, by + off + rr * cell, cell, cell);
+    g.fillStyle = '#ff7a2f'; g.font = '700 38px Inter, sans-serif';
+    g.fillText('Escaneie e participe!', W / 2, by + box + 64);
+    g.fillStyle = '#b79f8f'; g.font = '400 26px Inter, sans-serif';
+    g.fillText(url.replace(/^https?:\/\//, ''), W / 2, by + box + 110);
+    return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('Não foi possível gerar a imagem'))), 'image/png'));
+  }
+  async function openRaffleInvite(r) {
+    let blob;
+    try { blob = await raffleInviteImage(r); } catch (e) { fail(e); return; }
+    const src = URL.createObjectURL(blob);
+    const fileName = `sorteio-${r.draw_at.slice(0, 10)}-participe.png`;
+    const file = typeof File === 'function' ? new File([blob], fileName, { type: 'image/png' }) : null;
+    const canShareFile = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
+    const url = raffleUrl();
+    const text = raffleInviteText(r);
+    openDialog(`<div class="stack pg-share-dlg">
+        <h2>📣 Compartilhar sorteio</h2>
+        <img class="pg-share-img" src="${src}" alt="Imagem de divulgação do sorteio com QR Code">
+        <p class="muted small" style="margin:0">Quem escanear o QR Code ou abrir o link vai direto para a página do Sorteio para se inscrever (precisa entrar no site com a conta do clã).</p>
+        <div class="field"><label for="rfi-url">Link do sorteio</label><input id="rfi-url" readonly value="${esc(url)}"></div>
+        <div class="row end dlg-actions" style="flex-wrap:wrap">
+          <button type="button" class="btn ghost" data-close>Fechar</button>
+          <button type="button" class="btn" id="rfi-link">🔗 Copiar link</button>
+          <button type="button" class="btn" id="rfi-text">📋 Copiar texto</button>
+          ${canShareFile ? '<button type="button" class="btn" id="rfi-share">📤 Compartilhar</button>' : ''}
+          <a class="btn primary" href="${src}" download="${esc(fileName)}">⬇ Baixar imagem</a>
+        </div>
+      </div>`, (d) => {
+      $('#rfi-url', d).addEventListener('focus', (e) => e.target.select());
+      $('#rfi-link', d).addEventListener('click', () => copy(url, 'Link do sorteio copiado'));
+      $('#rfi-text', d).addEventListener('click', () => copy(text, 'Texto copiado — é só colar no WhatsApp'));
+      $('#rfi-share', d)?.addEventListener('click', async () => {
+        try { await navigator.share({ files: [file], title: 'Sorteio do clã', text }); }
+        catch (e) { if (e?.name !== 'AbortError') toast('Não foi possível compartilhar. Use “Baixar imagem”.', true); }
+      });
+      dlg.addEventListener('close', () => setTimeout(() => URL.revokeObjectURL(src), 1000), { once: true });
+    });
+  }
+
   async function openRaffleShare(r) {
     let blob;
     try { blob = await raffleImage(r); } catch (e) { fail(e); return; }
@@ -6257,7 +6342,7 @@
         <div class="raffle-prize"><span class="raffle-ic" aria-hidden="true">${prizeIcon(r)}</span>
           <div><div class="muted small">Prêmio</div><div class="raffle-prize-name">${esc(prizeText(r))}</div><div class="muted small">${winnersNote(r.winners_count)}</div></div></div>
         <div class="raffle-when">📅 ${esc(fmtDraw(r.draw_at))}${closed ? '' : ` · <span class="muted">${esc(untilText(r.draw_at))}</span>`}</div>
-        ${note}${btn ? `<div class="row raffle-actions">${btn}</div>` : ''}
+        ${note}${btn || (staff && !closed) ? `<div class="row raffle-actions">${btn}${staff && !closed ? `<button class="btn" data-rf-invite="${r.id}" title="Imagem com QR Code e link para os membros se inscreverem">📣 Compartilhar sorteio</button>` : ''}</div>` : ''}
       </div>`;
     };
 
@@ -6317,6 +6402,12 @@
       const names = sortedWinners(r).map((w) => nameOf(w.user_id)).join(', ');
       if (!(await confirmDialog(`Publicar o resultado do sorteio de ${fmtDrawShort(r.draw_at)}? ${names ? `Ganhadores: ${names}.` : 'Sem ganhadores.'} Todos os membros passam a ver o resultado, e os ganhadores são avisados.`, 'Publicar'))) return;
       run(() => api.rafflePublish(r.id), 'Resultado publicado');
+    }));
+    main.querySelectorAll('[data-rf-invite]').forEach((b) => b.addEventListener('click', async () => {
+      const r = state.raffles.find((x) => x.id === Number(b.dataset.rfInvite));
+      if (!r) return;
+      b.disabled = true;
+      try { await openRaffleInvite(r); } finally { b.disabled = false; }
     }));
     main.querySelectorAll('[data-rf-share]').forEach((b) => b.addEventListener('click', async () => {
       const r = state.raffles.find((x) => x.id === Number(b.dataset.rfShare));
