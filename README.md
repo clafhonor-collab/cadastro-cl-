@@ -242,6 +242,7 @@ As imagens ficam num espaço **privado** do Supabase: só membros logados conseg
 O menu mostra um ponto vermelho quando há uma edição nova que você ainda não viu.
 
 **Membros** (oficiais e líder):
+- **Layout:** página ampla com o aviso **🔒 Área restrita · líder e oficiais** e um **menu lateral** com as seções **Pendências** (com a contagem: pedidos para sair do clã, pedidos de piloto e quem aguarda aprovação), **Estatísticas do clã**, **Membros ativos**, **Só pilotos**, **Ex-membros** e **Aprovações** (histórico de quem aprovou cada membro). A página abre em Pendências quando há alguma; senão, em Membros ativos. A busca por nome vale para todas as seções e o menu mostra quantos foram encontrados em cada uma. No celular, o menu vira uma faixa que desliza para o lado, presa abaixo do topo.
 - **Remover do clã:** o líder escolhe "Remover do clã…" no seletor de cargo; o oficial usa o botão "Remover", que só aparece para membros comuns. Informe um motivo (opcional).
   A pessoa perde o acesso e vai para a lista recolhida **Ex-membros**, no fim da página, com a data, quem removeu e o motivo.
   Presenças passadas, alterações e anotações ficam guardadas. Somente as respostas e vagas em times de eventos futuros são apagadas, e o telefone é descartado.

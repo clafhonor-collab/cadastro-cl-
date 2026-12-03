@@ -2581,7 +2581,7 @@
         toast(`Agora você está vendo o site como ${ROLE_LABEL[e.target.value]}`);
       });
     }
-    main.classList.toggle('wide', currentKey === 'teams' || currentKey === 'freq');
+    main.classList.toggle('wide', currentKey === 'teams' || currentKey === 'freq' || (currentKey === 'members' && !parseRoute().mp));
 
     // Botão flutuante da Central de Atendimento (membros: os meus tickets; liderança: aba Atendimento)
     let fab = $('#help-fab');
@@ -9097,7 +9097,7 @@
 
   // ---------- Membros ----------
 
-  const M = { q: '', tab: 'members', joinOpen: false, joinBy: '*' };
+  const M = { q: '', sec: null, joinBy: '*' };
 
   async function viewMembers() {
     loading();
@@ -9133,7 +9133,6 @@
     const flownBy = (id) => state.pilots.filter((p) => p.pilot_id === id && p.status === 'approved').map((p) => memberById(p.account_id))
       .filter((a) => a && ACTIVE_ROLES.includes(a.role));
     const helpers = active.filter((m) => m.is_pilot || flownBy(m.id).length);
-    const pilotsTab = M.tab === 'pilots';
     const former = sorted.filter((m) => m.role === 'former');
     const amLeader = state.me.role === 'leader';
     // Quando e por que cada ex-membro saiu
@@ -9197,15 +9196,35 @@
           : m.char_class ? `<div class="member-build">${classTag(m.char_class)} <span>${esc(CLASS[m.char_class].label)}</span><span class="chip-stats">${statsLine(m)}</span></div>` : '<div class="member-build muted small">Classe e atributos não informados</div>'}
       </div>${m.role !== 'pending' && (canRename(m) || canChangeKind(m) || histBy[m.id]?.length || /<(button|select)/.test(ctrl)) ? '<button type="button" class="btn small ghost member-more" aria-label="Ações" aria-expanded="false" title="Ações">⋯</button>' : ''}${canRename(m) ? `<button class="btn small ghost" data-rename="${esc(m.id)}" title="Editar o nick de ${esc(displayName(m))}">✎ Nick</button>` : ''}${kindBtn(m)}${histBtn(m)}${ctrl}</div>`;
 
+    // Seções da página (menu lateral): pendências, estatísticas, membros ativos, só pilotos, ex-membros e aprovações
+    const pendCount = leaveRows.length + pilotRequests.length + (isOfficer() ? pending.length : 0);
+    if (!M.sec || (M.sec === 'stats' && !can('stats'))) M.sec = pendCount ? 'pend' : 'active';
+    const SECS = [
+      ['pend', '⏳', 'Pendências', pendCount],
+      ...(can('stats') ? [['stats', '📊', 'Estatísticas do clã', null]] : []),
+      ['active', '👥', 'Membros ativos', active.length],
+      ['pilots', '✈️', 'Só pilotos', pilotsOnly.length],
+      ['former', '🚪', 'Ex-membros', former.length],
+      ['approvals', '🛡', 'Aprovações', approvals.length],
+    ];
+    const secHead = (key, desc) => { const x = SECS.find((z) => z[0] === key); return `<div class="m-sec-head"><h2>${x[1]} ${x[2]}${x[3] != null ? ` <span class="muted">(${x[3]})</span>` : ''}</h2>${desc ? `<p class="muted small">${desc}</p>` : ''}</div>`; };
     main.innerHTML = `
+      <div class="restricted-tag" title="Só oficiais e o líder veem esta página">🔒 Área restrita · líder e oficiais</div>
       <div class="page-head"><h1>Membros</h1><span class="muted">${active.length} ativos${pilotsOnly.length ? ` · ${pilotsOnly.length} ${pilotsOnly.length === 1 ? 'membro piloto' : 'membros piloto'}` : ''}</span>
         ${can('csv') ? '<button class="btn small" id="btn-csv" title="Baixar planilha (CSV separado por ;)">⬇ Exportar CSV</button>' : ''}</div>
-      ${can('stats') ? `<details class="stats-box" id="stats-box"${S.open ? ' open' : ''}>
-        <summary>📊 Estatísticas do clã <span class="muted small">· composição, engajamento e evolução</span></summary>
-        <div id="clan-stats"></div>
-      </details>` : ''}
-      ${isOfficer() ? `<input type="search" id="m-search" class="search" placeholder="Buscar por nome atual ou antigo…" value="${esc(M.q)}">` : ''}
-      ${leaveRows.length ? `<h2>🚪 Pedidos para sair do clã (${leaveRows.length})</h2>
+      <div class="m-layout">
+        <nav class="m-nav" aria-label="Seções da página Membros">
+          ${SECS.map(([k, ic, label, count]) => `<button type="button" class="m-nav-item${M.sec === k ? ' on' : ''}" data-msec="${k}" aria-current="${M.sec === k ? 'true' : 'false'}"
+            ${k === 'pend' && count ? `aria-label="${label}, ${count} ${count === 1 ? 'pendência' : 'pendências'}"` : ''}>
+            <span class="m-nav-ic" aria-hidden="true">${ic}</span><span class="m-nav-l">${label}</span>
+            ${count != null ? `<span class="m-nav-c${k === 'pend' && count ? ' hot' : ''}">${count}</span>` : ''}<span class="m-nav-hit" hidden></span></button>`).join('')}
+        </nav>
+        <div class="m-content">
+          <input type="search" id="m-search" class="search" placeholder="Buscar por nome atual ou antigo…" value="${esc(M.q)}">
+          <section class="m-sec" data-sec="pend"${M.sec === 'pend' ? '' : ' hidden'}>
+            ${secHead('pend', 'Pedidos para sair do clã, pedidos de piloto e quem aguarda aprovação para entrar.')}
+            ${pendCount ? '' : '<div class="card empty">✨ Nenhuma pendência. Tudo em dia!</div>'}
+      ${leaveRows.length ? `<h3>🚪 Pedidos para sair do clã (${leaveRows.length})</h3>
         <div class="card" style="margin-bottom:20px">${leaveRows.map((l) => {
           const m = memberById(l.user_id);
           return `<div class="pilot-row">${avatar(m)}
@@ -9215,7 +9234,7 @@
             <button class="btn small primary" data-leave-ok="${l.id}">Aprovar saída</button>
           </div>`;
         }).join('')}</div>` : ''}
-      ${pilotRequests.length ? `<h2>✈️ Pedidos de piloto (${pilotRequests.length})</h2>
+      ${pilotRequests.length ? `<h3>✈️ Pedidos de piloto (${pilotRequests.length})</h3>
         <div class="card" style="margin-bottom:20px">${pilotRequests.map((p) => {
           const pilot = memberById(p.pilot_id); const acc = memberById(p.account_id);
           return `<div class="pilot-row">${avatar(pilot)}
@@ -9225,15 +9244,21 @@
             <button class="btn small primary" data-pr-approve="${esc(p.account_id)}|${esc(p.pilot_id)}">Aprovar</button>
           </div>`;
         }).join('')}</div>` : ''}
-      ${isOfficer() && pending.length ? `<h2>Aguardando aprovação (${pending.length})</h2>
+      ${isOfficer() && pending.length ? `<h3>🙋 Aguardando aprovação (${pending.length})</h3>
         <div class="card" style="margin-bottom:20px">${pending.map((m) => row(m, `${can('member_remove') ? `<button class="btn small ghost danger" data-remove="${esc(m.id)}">Recusar</button>` : ''}
           ${can('member_approve') ? `<button class="btn small primary" data-approve="${esc(m.id)}">Aprovar</button>` : ''}`)).join('')}</div>` : ''}
-      ${isOfficer() ? `<div class="seg rc-filter m-tabs" role="tablist" aria-label="Tipo de membro">
-          <button type="button" role="tab" data-mtab="members" class="${pilotsTab ? '' : 'on'}" aria-selected="${!pilotsTab}">Membros (${active.length})</button>
-          <button type="button" role="tab" data-mtab="pilots" class="${pilotsTab ? 'on' : ''}" aria-selected="${pilotsTab}">✈️ Membros piloto (${pilotsOnly.length})</button>
-        </div>` : ''}
-      <div class="card" id="m-tab-members"${pilotsTab ? ' hidden' : ''}>${active.map((m) => row(m, roleControl(m))).join('')}</div>
-      <div id="m-tab-pilots"${pilotsTab ? '' : ' hidden'}>
+          </section>
+          ${can('stats') ? `<section class="m-sec" data-sec="stats"${M.sec === 'stats' ? '' : ' hidden'}>
+            ${secHead('stats', 'Composição, engajamento e evolução do clã.')}
+            <div id="clan-stats"></div>
+          </section>` : ''}
+          <section class="m-sec" data-sec="active"${M.sec === 'active' ? '' : ' hidden'}>
+            ${secHead('active', 'Membros jogadores (com conta própria no jogo). Toque na linha para abrir o perfil.')}
+      <div class="card" id="m-tab-members">${active.map((m) => row(m, roleControl(m))).join('')}</div>
+          </section>
+          <section class="m-sec" data-sec="pilots"${M.sec === 'pilots' ? '' : ' hidden'}>
+            ${secHead('pilots')}
+      <div id="m-tab-pilots">
         <p class="muted small" style="margin:0 0 10px">Membros piloto não têm conta própria no jogo: não respondem eventos pela própria conta e não entram no rank de força nem na frequência. Contam só as contas que eles pilotam.</p>
         <div class="card">${pilotsOnly.map((m) => row(m, roleControl(m))).join('') || '<p class="muted">Nenhum membro piloto ainda. Quem se cadastra como membro piloto aparece primeiro em “Aguardando aprovação”.</p>'}</div>
         ${helpers.length ? `<h2 style="margin-top:20px">Membros que também pilotam (${helpers.length})</h2>
@@ -9243,19 +9268,22 @@
               <div class="muted small">${flown.length ? `pilota ${flown.map((a) => esc(displayName(a))).join(', ')}` : 'ainda não pilota nenhuma conta'}${m.pilot_note ? ` · “${esc(m.pilot_note)}”` : ''}</div></div></div>`;
           }).join('')}</div>` : ''}
       </div>
-      ${isOfficer() && former.length ? `<details class="former-box"${M.q ? ' open' : ''}>
-        <summary>Ex-membros (${former.length}) <span class="muted small">· saíram ou foram removidos; o histórico é mantido</span></summary>
-        <div class="card">${former.map((m) => row(m, `${leftInfo(m)}${amLeader ? `<button class="btn small" data-readmit="${esc(m.id)}">Readmitir</button>` : ''}`)).join('')}</div>
-      </details>` : ''}
-      ${isOfficer() ? `<details class="former-box join-box" id="join-box"${M.joinOpen ? ' open' : ''}>
-        <summary>🛡 Histórico de aprovações (${approvals.length}) <span class="muted small">· quem aprovou cada membro novo · só oficiais e líder veem</span></summary>
-        <div class="card">${approvals.length ? `<div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          </section>
+          <section class="m-sec" data-sec="former"${M.sec === 'former' ? '' : ' hidden'}>
+            ${secHead('former', 'Saíram ou foram removidos; o histórico é mantido.')}
+            ${former.length ? `<div class="card">${former.map((m) => row(m, `${leftInfo(m)}${amLeader ? `<button class="btn small" data-readmit="${esc(m.id)}">Readmitir</button>` : ''}`)).join('')}</div>` : '<div class="card empty">Nenhum ex-membro.</div>'}
+          </section>
+          <section class="m-sec join-box" data-sec="approvals" id="join-box"${M.sec === 'approvals' ? '' : ' hidden'}>
+            ${secHead('approvals', 'Quem aprovou cada membro novo (e cada readmissão).')}
+            <div class="card">${approvals.length ? `<div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
             <label class="muted small" for="join-by">Aprovado por</label>
             <select id="join-by" class="inline"><option value="*">Todos</option>${approvers.map((a) => `<option value="${esc(a.id)}"${M.joinBy === a.id ? ' selected' : ''}>${esc(a.name)} (${approvals.filter((h) => (h.changed_by || '') === a.id).length})</option>`).join('')}</select>
           </div>${approvals.map(approvalRow).join('')}<p class="muted small join-empty" hidden>Nenhuma aprovação com esse filtro.</p>`
           : '<p class="muted">Nenhuma aprovação registrada ainda.</p>'}</div>
-      </details>` : ''}
-      ${isOfficer() ? '<p class="muted small">Novos membros aparecem aqui depois do primeiro login com o Google. Só o líder pode promover oficiais. Telefones são visíveis apenas para oficiais e líder.</p>' : ''}`;
+          </section>
+          <p class="muted small">Novos membros aparecem em Pendências depois do primeiro login. Só o líder pode promover oficiais. Telefones são visíveis apenas para oficiais e líder.</p>
+        </div>
+      </div>`;
     renderHeader('members'); // atualiza o seletor "Respondendo como" (ex.: conta pilotada recém-aprovada)
 
     const change = async (id, role, msg) => {
@@ -9264,32 +9292,38 @@
     const applySearch = () => {
       const q = M.q.trim().toLowerCase();
       main.querySelectorAll('.member[data-search]').forEach((r) => { r.hidden = !!q && !r.dataset.search.includes(q); });
-      // Se a busca encontrar algum ex-membro, abre a lista deles
-      const fb = main.querySelector('.former-box:not(.join-box)');
-      if (fb && q) fb.open = [...fb.querySelectorAll('.member')].some((r) => !r.hidden);
       // Histórico de aprovações: filtra pela busca e por quem aprovou
       const rows = [...main.querySelectorAll('.join-row')];
       rows.forEach((r) => { r.hidden = (!!q && !r.dataset.search.includes(q)) || (M.joinBy !== '*' && r.dataset.by !== M.joinBy); });
       const empty = main.querySelector('.join-empty');
       if (empty) empty.hidden = rows.some((r) => !r.hidden);
+      // Na busca, o menu mostra quantos foram encontrados em cada seção
+      main.querySelectorAll('[data-msec]').forEach((btn) => {
+        const hit = btn.querySelector('.m-nav-hit');
+        const sec = main.querySelector(`.m-sec[data-sec="${btn.dataset.msec}"]`);
+        const n = q && sec ? [...sec.querySelectorAll('.member[data-search], .join-row')].filter((r) => !r.hidden).length : 0;
+        hit.hidden = !q || btn.dataset.msec === 'stats';
+        hit.textContent = q ? `🔎 ${n}` : '';
+        btn.classList.toggle('no-hit', !!q && btn.dataset.msec !== 'stats' && !n);
+      });
     };
-    $('#join-box')?.addEventListener('toggle', (e) => { M.joinOpen = e.target.open; });
     $('#join-by')?.addEventListener('change', (e) => { M.joinBy = e.target.value; applySearch(); });
     $('#m-search')?.addEventListener('input', (e) => { M.q = e.target.value; applySearch(); });
-    main.querySelectorAll('[data-mtab]').forEach((b) => b.addEventListener('click', () => {
-      M.tab = b.dataset.mtab;
-      main.querySelectorAll('[data-mtab]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); });
-      $('#m-tab-members').hidden = M.tab === 'pilots';
-      $('#m-tab-pilots').hidden = M.tab !== 'pilots';
+    // Menu lateral: troca de seção sem recarregar (as estatísticas só carregam quando abertas)
+    let statsLoaded = false;
+    const loadStats = () => { if (!statsLoaded && $('#clan-stats')) { statsLoaded = true; renderClanStats($('#clan-stats')).catch((e) => { statsLoaded = false; fail(e); }); } };
+    const showSec = (k) => {
+      M.sec = k;
+      main.querySelectorAll('[data-msec]').forEach((x) => { const on = x.dataset.msec === k; x.classList.toggle('on', on); x.setAttribute('aria-current', on ? 'true' : 'false'); });
+      main.querySelectorAll('.m-sec').forEach((sec) => { sec.hidden = sec.dataset.sec !== k; });
+      $('#m-search').hidden = k === 'stats';
+      if (k === 'stats') loadStats();
+    };
+    main.querySelectorAll('[data-msec]').forEach((b) => b.addEventListener('click', () => {
+      showSec(b.dataset.msec);
+      if (matchMedia('(max-width: 760px)').matches) b.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
     }));
-    // Estatísticas: só carregam quando o painel é aberto (e lembram se estava aberto)
-    const statsBox = $('#stats-box');
-    if (statsBox) {
-      let loaded = false;
-      const load = () => { if (!loaded) { loaded = true; renderClanStats($('#clan-stats')).catch((e) => { loaded = false; fail(e); }); } };
-      statsBox.addEventListener('toggle', () => { S.open = statsBox.open; if (statsBox.open) load(); });
-      if (statsBox.open) load();
-    }
+    showSec(M.sec);
     // Clique na linha abre o perfil (exceto em botões, seletores e links)
     main.querySelectorAll('.member[data-profile]').forEach((r) => r.addEventListener('click', (e) => {
       if (e.target.closest('a, button, select, input, label')) return;
