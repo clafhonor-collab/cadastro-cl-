@@ -3461,21 +3461,27 @@
   }
 
   let eventsTimer = null;
-  // Passados: mostra os mais recentes primeiro, aos poucos
+  // Passados: mostra os mais recentes primeiro, aos poucos; filtro por tipo/resultado e busca
   const PAST_PAGE = 12;
-  const PAST = { n: PAST_PAGE };
+  const PAST = { n: PAST_PAGE, f: 'all', q: '' };
+  const PAST_FILTERS = [['all', 'Todos'], ['war', '⚔️ Guerras'], ['vigil', '🌙 Vigílias'], ['tower', '🗼 Torres'], ['win', '🏆 Vitórias'], ['loss', '💀 Derrotas']];
+  const evKind = (ev) => {
+    const n = norm(`${typeName(ev.type_id)} ${ev.title || ''}`);
+    if (isTower(ev)) return 'tower';
+    if (n.includes('vigilia')) return 'vigil';
+    if (n.includes('guerra')) return 'war';
+    return 'other';
+  };
   async function viewEvents(past) {
     clearTimeout(eventsTimer);
     if (!past) PAST.n = PAST_PAGE;
     loading();
     const all = await api.events(past);
-    const events = past ? all.slice(0, PAST.n) : all;
-    const moreCount = past ? all.length - events.length : 0;
     // Quem está com a lista aberta vê o selo "Agora" aparecer no início e o evento
     // sair para "Passados" 20 min depois, sem recarregar a página
     if (!past) {
       const now = Date.now();
-      const next = Math.min(...events.flatMap((ev) => [Date.parse(ev.starts_at), Date.parse(ev.starts_at) + STILL_UPCOMING_MS]).filter((t) => t > now));
+      const next = Math.min(...all.flatMap((ev) => [Date.parse(ev.starts_at), Date.parse(ev.starts_at) + STILL_UPCOMING_MS]).filter((t) => t > now));
       const wait = next - now;
       const key = currentRouteKey();
       const refresh = () => {
@@ -3486,28 +3492,68 @@
       if (Number.isFinite(wait) && wait < 2 * 86400e3) eventsTimer = setTimeout(refresh, wait + 1500);
     }
     // Resultado das guerras: só para eventos que já começaram
-    const started = events.filter(hasStarted).map((e) => e.id);
+    const started = all.filter(hasStarted).map((e) => e.id);
     const results = started.length ? await api.eventResults(started).catch(() => []) : [];
     const resBy = Object.fromEntries(results.map((r) => [r.event_id, r]));
-    events.forEach((e) => { e.result = resBy[e.id] || null; });
+    all.forEach((e) => { e.result = resBy[e.id] || null; });
     const head = `<div class="page-head"><h1>${past ? 'Eventos passados' : 'Próximos eventos'}</h1>
       ${can('event_create') && !past ? '<button class="btn primary" id="btn-new">+ Novo evento</button>' : ''}</div>`;
-    const body = events.length
-      ? groupByDay(events)
-      : `<div class="card empty">${past ? 'Nenhum evento passado ainda.' : 'Nenhum evento agendado.'}${can('event_create') && !past ? '<br><br>Crie o primeiro em “+ Novo evento”.' : ''}</div>`;
-    main.innerHTML = head + body + (moreCount ? `<div class="ev-more"><button class="btn" id="ev-more">Mostrar eventos mais antigos (${moreCount})</button></div>` : '');
+    const filters = past ? `<div class="past-filters">
+        <div class="seg rc-filter" role="group" aria-label="Filtrar eventos passados">
+          ${PAST_FILTERS.map(([k, l]) => `<button type="button" data-pf="${k}" class="${PAST.f === k ? 'on' : ''}" aria-pressed="${PAST.f === k}">${l}</button>`).join('')}
+        </div>
+        <input type="search" id="past-q" class="search" placeholder="Buscar presença ou adversário…" value="${esc(PAST.q)}" autocomplete="off">
+      </div>` : '';
+    main.innerHTML = `${head}${filters}<div id="ev-list"></div>`;
     $('#btn-new')?.addEventListener('click', () => openEventForm());
-    main.querySelectorAll('[data-result]').forEach((b) => b.addEventListener('click', () => {
-      const ev = events.find((e) => e.id === Number(b.dataset.result));
-      if (ev) openResultDialog(ev, ev.result, () => viewEvents(past));
+
+    // Quem compareceu (presença registrada) — o membro comum só recebe a presença das próprias contas
+    const presentNames = (ev) => (ev.attendance || []).filter((a) => a.present).map((a) => memberById(a.user_id)).filter(Boolean).map(displayName);
+    const matches = (ev, q) => {
+      if (!q) return true;
+      if (norm(ev.result?.opponent || '').includes(q)) return true;
+      if (norm(ev.title || '').includes(q)) return true;
+      return presentNames(ev).some((n) => norm(n).includes(q));
+    };
+    const renderList = () => {
+      const q = norm(PAST.q.trim());
+      const list = !past ? all : all.filter((ev) => {
+        if (PAST.f === 'win' && ev.result?.outcome !== 'win') return false;
+        if (PAST.f === 'loss' && ev.result?.outcome !== 'loss') return false;
+        if (['war', 'vigil', 'tower'].includes(PAST.f) && evKind(ev) !== PAST.f) return false;
+        return matches(ev, q);
+      });
+      const events = past ? list.slice(0, PAST.n) : list;
+      const moreCount = past ? list.length - events.length : 0;
+      const filtered = past && (PAST.f !== 'all' || q);
+      const box = $('#ev-list');
+      box.innerHTML = (filtered ? `<p class="muted small past-count">${list.length ? `${list.length} ${list.length === 1 ? 'evento encontrado' : 'eventos encontrados'}` : ''}${q && list.length ? ` · busca por “${esc(PAST.q.trim())}”` : ''}</p>` : '')
+        + (events.length ? groupByDay(events)
+          : `<div class="card empty">${!past ? 'Nenhum evento agendado.' : filtered ? `Nenhum evento passado com esse filtro ou busca.${q && !isOfficer() ? '<br><span class="small">Na busca por presença, você encontra os eventos em que você (ou uma conta que você pilota) compareceu. A presença dos outros membros só a liderança vê.</span>' : ''}` : 'Nenhum evento passado ainda.'}${can('event_create') && !past ? '<br><br>Crie o primeiro em “+ Novo evento”.' : ''}</div>`)
+        + (moreCount ? `<div class="ev-more"><button class="btn" id="ev-more">Mostrar eventos mais antigos (${moreCount})</button></div>` : '');
+      box.querySelectorAll('[data-result]').forEach((b) => b.addEventListener('click', () => {
+        const ev = events.find((e) => e.id === Number(b.dataset.result));
+        if (ev) openResultDialog(ev, ev.result, () => viewEvents(past));
+      }));
+      bindRsvp(box, events, () => viewEvents(past));
+      // Tocar no cartão (fora dos botões e links) abre o evento
+      box.querySelectorAll('[data-ev-open]').forEach((c) => c.addEventListener('click', (e) => {
+        if (e.target.closest('a, button, select, input, label, summary')) return;
+        location.hash = `#/evento/${c.dataset.evOpen}`;
+      }));
+      $('#ev-more')?.addEventListener('click', () => { PAST.n += PAST_PAGE; renderList(); });
+    };
+    renderList();
+    main.querySelectorAll('[data-pf]').forEach((b) => b.addEventListener('click', () => {
+      PAST.f = b.dataset.pf; PAST.n = PAST_PAGE;
+      main.querySelectorAll('[data-pf]').forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); });
+      renderList();
     }));
-    bindRsvp(main, events, () => viewEvents(past));
-    // Tocar no cartão (fora dos botões e links) abre o evento
-    main.querySelectorAll('[data-ev-open]').forEach((c) => c.addEventListener('click', (e) => {
-      if (e.target.closest('a, button, select, input, label, summary')) return;
-      location.hash = `#/evento/${c.dataset.evOpen}`;
-    }));
-    $('#ev-more')?.addEventListener('click', () => { PAST.n += PAST_PAGE; viewEvents(true); });
+    let qTimer = null;
+    $('#past-q')?.addEventListener('input', (e) => {
+      PAST.q = e.target.value; PAST.n = PAST_PAGE;
+      clearTimeout(qTimer); qTimer = setTimeout(renderList, 200);
+    });
   }
 
   // ---------- Times: blocos compartilhados ----------
