@@ -174,7 +174,14 @@
       auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true },
     });
     const ok = ({ data, error }) => { if (error) throw error; return data; };
-    const full = '*, rsvps(*), team_slots(user_id, team), attendance(user_id, present)';
+    // Presença "Não escalado" (supabase/presenca_nao_escalado.sql). Enquanto o SQL não roda, segue sem a coluna.
+    let attNS = true;
+    const attSel = () => (attNS ? 'attendance(user_id, present, not_selected)' : 'attendance(user_id, present)');
+    const nsMissing = (e) => attNS && /not_selected/.test(`${e?.message || ''} ${e?.details || ''} ${e?.hint || ''}`);
+    async function withNS(run) {
+      try { return await run(); } catch (e) { if (!nsMissing(e)) throw e; attNS = false; return run(); }
+    }
+    const full = () => `*, rsvps(*), team_slots(user_id, team), ${attSel()}`;
     // Tickets visíveis para mim, com links temporários para as imagens
     async function listTickets() {
       const rows = ok(await sb.rpc('list_tickets')) || [];
@@ -308,12 +315,14 @@
       },
       async events(past) {
         const cut = new Date(Date.now() - STILL_UPCOMING_MS).toISOString();
-        const q = sb.from('events').select(full);
-        return ok(await (past
-          ? q.lt('starts_at', cut).order('starts_at', { ascending: false }).limit(40)
-          : q.gte('starts_at', cut).order('starts_at')));
+        return withNS(async () => {
+          const q = sb.from('events').select(full());
+          return ok(await (past
+            ? q.lt('starts_at', cut).order('starts_at', { ascending: false }).limit(40)
+            : q.gte('starts_at', cut).order('starts_at')));
+        });
       },
-      async event(id) { return ok(await sb.from('events').select(full).eq('id', id).maybeSingle()); },
+      async event(id) { return withNS(async () => ok(await sb.from('events').select(full()).eq('id', id).maybeSingle())); },
       // Lembretes na agenda (null = SQL ainda não rodado)
       async memberCalendar(userId) {
         const r = await sb.from('member_calendar').select('*').eq('user_id', userId).maybeSingle();
@@ -329,10 +338,12 @@
       },
       // Eventos que já começaram, para o painel de frequência
       async history(sinceIso) {
-        let q = sb.from('events').select('id, title, type_id, starts_at, rsvps(user_id, going), attendance(user_id, present), team_slots(user_id, team)')
-          .lte('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(500);
-        if (sinceIso) q = q.gte('starts_at', sinceIso);
-        return ok(await q);
+        return withNS(async () => {
+          let q = sb.from('events').select(`id, title, type_id, starts_at, rsvps(user_id, going), ${attSel()}, team_slots(user_id, team)`)
+            .lte('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(500);
+          if (sinceIso) q = q.gte('starts_at', sinceIso);
+          return ok(await q);
+        });
       },
       async createEvents(rows) { return ok(await sb.from('events').insert(rows).select('id')); },
       async notes() { return ok(await sb.from('member_notes').select('*').order('created_at', { ascending: false })); },
@@ -540,7 +551,16 @@
         return url;
       },
       async saveAttendance(eventId, rows) {
-        ok(await sb.from('attendance').upsert(rows.map((r) => ({ event_id: eventId, user_id: r.user_id, present: r.present }))));
+        const needNS = rows.some((r) => r.not_selected);
+        const NS_SQL = 'Para usar “Não escalado”, rode o arquivo supabase/presenca_nao_escalado.sql no Supabase e recarregue a página.';
+        if (needNS && !attNS) throw new Error(NS_SQL);
+        const map = (ns) => rows.map((r) => ({ event_id: eventId, user_id: r.user_id, present: r.present, ...(ns ? { not_selected: !!r.not_selected && !r.present } : {}) }));
+        try { ok(await sb.from('attendance').upsert(map(attNS))); } catch (e) {
+          if (!nsMissing(e)) throw e;
+          attNS = false;
+          if (needNS) throw new Error(NS_SQL);
+          ok(await sb.from('attendance').upsert(map(false)));
+        }
       },
     };
   }
@@ -959,7 +979,7 @@
         // Mesma regra do banco: membro comum só recebe as respostas das contas que controla
         rsvps: db.rsvps.filter((r) => r.event_id === e.id && (officer || canActAsDemo(r.user_id))).map((r) => ({ ...r })),
         team_slots: slots.filter((s) => officer || myTeams.has(s.team)).map((s) => ({ user_id: s.user_id, team: s.team })),
-        attendance: db.attendance.filter((a) => a.event_id === e.id && (officer || canActAsDemo(a.user_id))).map((a) => ({ user_id: a.user_id, present: a.present })),
+        attendance: db.attendance.filter((a) => a.event_id === e.id && (officer || canActAsDemo(a.user_id))).map((a) => ({ user_id: a.user_id, present: a.present, not_selected: !!a.not_selected })),
       };
     };
     // Histórico de alterações dos eventos (mesmas regras dos gatilhos do banco)
@@ -1220,8 +1240,9 @@
           const joined = Date.parse(p.created_at || 0) || 0;
           const hist = reg.filter((e) => Date.parse(e.starts_at) >= joined)
             .map((e) => ({ e, t: Date.parse(e.starts_at), was: db.attendance.some((a) => a.event_id === e.id && a.user_id === p.id && a.present) }))
-            // ausência programada (sem presença) não conta como falta
-            .filter((h) => h.was || !db.rsvps.some((r) => r.event_id === h.e.id && r.user_id === p.id && r.absence_id));
+            // ausência programada e "Não escalado" (sem presença) não contam como falta
+            .filter((h) => h.was || (!db.attendance.some((a) => a.event_id === h.e.id && a.user_id === p.id && a.not_selected)
+              && !db.rsvps.some((r) => r.event_id === h.e.id && r.user_id === p.id && r.absence_id)));
           let streak = 0;
           for (const h of hist) { if (h.was) streak++; else break; }
           const months = {};
@@ -1830,7 +1851,8 @@
       async saveAttendance(eventId, rows) {
         rows.forEach((r) => {
           db.attendance = db.attendance.filter((a) => !(a.event_id === eventId && a.user_id === r.user_id));
-          db.attendance.push({ event_id: eventId, user_id: r.user_id, present: r.present });
+          if (r.present && r.not_selected) throw new Error('“Não escalado” e presente ao mesmo tempo não é permitido');
+          db.attendance.push({ event_id: eventId, user_id: r.user_id, present: r.present, not_selected: !!r.not_selected });
         });
       },
       // ----- Sorteio (mesmas regras do banco) -----
@@ -2285,6 +2307,10 @@
   const TOWER_MIN_TANKS = 3;
   const towerCount = (ev) => Math.min(TOWER_MAX_TEAMS, Math.max(1, Number(ev.team_count) || TOWER_DEFAULT_TEAMS));
   const isTower = (ev) => norm(`${typeName(ev.type_id)} ${ev.title || ''}`).includes('torre');
+  const isRite = (ev) => /\brito\b/.test(norm(`${typeName(ev.type_id)} ${ev.title || ''}`));
+  // Rito e Torres têm vagas limitadas: quem confirmou e ficou fora dos times pode ser marcado como "Não escalado"
+  const usesNotSelected = (ev) => isTower(ev) || isRite(ev);
+  const isNotSel = (a) => !!a && !a.present && !!a.not_selected;
   // (eventos antigos que já tinham times renomeados continuam mostrando os nomes, para não perder o histórico)
   const towerNeedsFix = (ev) => isTower(ev) && (ev.team_format !== 'rito' || !(ev.team_count >= 1 && ev.team_count <= TOWER_MAX_TEAMS));
   // Quantos times a torre passa a ter ao ser convertida (mantém a quantidade se já estava entre 1 e 4)
@@ -3157,12 +3183,14 @@
   // Quem marcou "Vou": compareceu (presença confirmada), faltou, ou ainda está sem presença registrada.
   function openAttendanceList(ev, yes, after) {
     const att = ev.attendance || [];
-    const byUser = new Map(att.map((a) => [a.user_id, a.present]));
+    const byUser = new Map(att.map((a) => [a.user_id, a]));
     const nm = (x) => displayName(x.p);
     const sortN = (a, b) => nm(a).localeCompare(nm(b), 'pt-BR');
-    const present = yes.filter((x) => byUser.get(x.p.id) === true).sort(sortN);
-    const absent = yes.filter((x) => byUser.get(x.p.id) === false).sort(sortN);
+    const present = yes.filter((x) => byUser.get(x.p.id)?.present === true).sort(sortN);
+    const notSel = yes.filter((x) => isNotSel(byUser.get(x.p.id))).sort(sortN);
+    const absent = yes.filter((x) => { const a = byUser.get(x.p.id); return a && !a.present && !isNotSel(a); }).sort(sortN);
     const unset = yes.filter((x) => !byUser.has(x.p.id)).sort(sortN);
+    const showNS = usesNotSelected(ev) || notSel.length > 0;
     // Quem compareceu sem ter marcado "Vou" (ex.: entrou na hora)
     const yesIds = new Set(yes.map((x) => x.p.id));
     const extra = att.filter((a) => a.present && !yesIds.has(a.user_id)).map((a) => ({ p: memberById(a.user_id) })).filter((x) => x.p && !isPilotOnly(x.p)).sort(sortN);
@@ -3172,6 +3200,7 @@
       const block = (title, arr) => { if (arr.length) lines.push(`*${title} (${arr.length})*`, ...arr.map((x) => `• ${nm(x)}`), ''); };
       block('✅ Confirmaram e compareceram', present);
       block('❌ Confirmaram e não compareceram', absent);
+      block('🪑 Não escalados · não conta como falta', notSel);
       block('⚠️ Sem presença registrada', unset);
       block('➕ Compareceram sem ter confirmado', extra);
       if (!yes.length && !extra.length) lines.push('Ninguém confirmou presença neste evento.');
@@ -3186,6 +3215,7 @@
         ${!att.length ? '<p class="lb-warn small" style="margin:0">⚠️ A presença deste evento ainda não foi registrada: todos que marcaram “Vou” aparecem como sem presença registrada.</p>' : ''}
         ${sec('ok', '✅ Compareceram', present, 'Marcaram “Vou” e estão com a presença confirmada.')}
         ${sec('bad', '❌ Não compareceram', absent, 'Marcaram “Vou” e a presença foi registrada como falta.')}
+        ${showNS ? sec('ns', '🪑 Não escalados', notSel, 'Marcaram “Vou”, mas ficaram fora dos times. Não conta como falta.') : ''}
         ${sec('warn', '⚠️ Sem presença registrada', unset, 'Marcaram “Vou”, mas ainda não têm presença definida.')}
         ${extra.length ? sec('extra', '➕ Compareceram sem ter confirmado', extra) : ''}
         <div class="row end dlg-actions" style="flex-wrap:wrap">
@@ -3853,9 +3883,10 @@
       const att = ev.attendance || [];
       if (att.length) {
         const present = att.filter((a) => a.present).length;
-        const noShow = yes.filter((x) => !att.find((a) => a.user_id === x.p.id && a.present)).length;
+        const notSel = yes.filter((x) => isNotSel(att.find((a) => a.user_id === x.p.id))).length;
+        const noShow = yes.filter((x) => !att.find((a) => a.user_id === x.p.id && (a.present || isNotSel(a)))).length;
         attendanceBox = `<div class="card attend-sum row">
-          <span>📋 Presença registrada: <b class="c-yes">${present}</b> compareceram${noShow ? ` · <b class="c-no">${noShow}</b> confirmaram e faltaram` : ''}</span>
+          <span>📋 Presença registrada: <b class="c-yes">${present}</b> compareceram${noShow ? ` · <b class="c-no">${noShow}</b> confirmaram e faltaram` : ''}${notSel ? ` · <b>${notSel}</b> não ${notSel === 1 ? 'escalado' : 'escalados'}` : ''}</span>
           <span class="spacer"></span><button class="btn small" id="btn-attend">Editar presença</button></div>`;
       } else {
         attendanceBox = `<div class="card attend-sum warn row">
@@ -3990,29 +4021,40 @@
 
   function openAttendanceDialog(ev, after) {
     const rsvp = Object.fromEntries(ev.rsvps.map((r) => [r.user_id, r.going]));
-    const att = Object.fromEntries((ev.attendance || []).map((a) => [a.user_id, a.present]));
+    const att = Object.fromEntries((ev.attendance || []).map((a) => [a.user_id, a]));
     const recorded = (ev.attendance || []).length > 0;
     const order = (m) => (rsvp[m.id] === true ? 0 : rsvp[m.id] === undefined ? 1 : 2);
     const members = activePlayers().slice().sort((a, b) => order(a) - order(b) || byName(a, b));
-    const initial = (m) => (recorded ? att[m.id] === true : rsvp[m.id] === true);
+    // Rito e Torres: terceira opção "Não escalado" (confirmou, mas ficou fora dos times: não conta como falta)
+    const nsMode = usesNotSelected(ev);
+    const slotOf = new Map((ev.team_slots || []).map((s) => [s.user_id, s.team]));
+    const outOfTeams = (id) => nsMode && slotOf.size > 0 && rsvp[id] === true && !slotOf.has(id);
+    // Primeira vez: quem confirmou fica presente; no Rito/Torres, quem confirmou e ficou fora dos times já vem "Não escalado"
+    const initial = (m) => (recorded ? att[m.id]?.present === true : rsvp[m.id] === true && !outOfTeams(m.id));
+    const initialNS = (m) => nsMode && (recorded ? isNotSel(att[m.id]) : outOfTeams(m.id));
     const tag = (m) => (rsvp[m.id] === true ? '<span class="c-yes small">confirmou</span>'
       : rsvp[m.id] === false ? '<span class="c-no small">disse que não ia</span>' : '<span class="muted small">sem resposta</span>');
+    const teamTag = (m) => (nsMode && slotOf.has(m.id) ? `<span class="att-team small" title="Time">🛡 ${esc(slotOf.get(m.id))}</span>` : '');
 
     openDialog(`
       <form id="att-form" class="stack">
         <h2>Presença · ${esc(ev.title)}</h2>
         <p class="muted small" style="margin:0">${esc(fmtDay(ev.starts_at))} às ${fmtTime(ev.starts_at)}. Marque quem <b>realmente compareceu</b>.
           ${recorded ? '' : 'Já deixamos marcado quem confirmou “Vou”; desmarque quem faltou.'}</p>
+        ${nsMode ? `<p class="att-ns-hint small" style="margin:0">🪑 <b>Não escalado:</b> para quem confirmou “Vou” mas ficou fora dos times. Não conta como falta nem como presença.
+          ${!recorded && slotOf.size ? 'Quem confirmou e não está em nenhum time já veio marcado assim.' : ''}</p>` : ''}
         <div class="row">
           <input type="search" id="att-search" placeholder="Buscar membro…" style="flex:1;min-width:160px">
           <button type="button" class="btn small ghost" id="att-all" title="Marca todos os membros da lista (com a busca, só os encontrados)">Selecionar todos</button>
           <button type="button" class="btn small ghost" id="att-going">Marcar quem confirmou</button>
           <button type="button" class="btn small ghost" id="att-none">Desmarcar todos</button>
+          ${nsMode && slotOf.size ? '<button type="button" class="btn small ghost" id="att-out" title="Quem confirmou “Vou” e não está em nenhum time vira “Não escalado”">🪑 Fora dos times = Não escalado</button>' : ''}
         </div>
         <div class="attend-list">
-          ${members.map((m) => `<label class="attend-row" data-name="${esc(displayName(m).toLowerCase())} ${esc((m.google_name || '').toLowerCase())}">
-            <input type="checkbox" value="${esc(m.id)}" ${initial(m) ? 'checked' : ''}>
-            ${avatar(m)}<span class="name">${esc(displayName(m))}</span>${tag(m)}</label>`).join('')}
+          ${members.map((m) => `<label class="attend-row${initialNS(m) ? ' ns' : ''}" data-name="${esc(displayName(m).toLowerCase())} ${esc((m.google_name || '').toLowerCase())}">
+            <input type="checkbox" value="${esc(m.id)}" ${initial(m) && !initialNS(m) ? 'checked' : ''}>
+            ${avatar(m)}<span class="name">${esc(displayName(m))}</span>${teamTag(m)}${tag(m)}
+            ${nsMode ? `<button type="button" class="att-ns" aria-pressed="${initialNS(m)}" title="Confirmou, mas ficou fora dos times (não conta como falta)">🪑 Não escalado</button>` : ''}</label>`).join('')}
         </div>
         <div class="row end">
           <span class="muted small" id="att-count"></span><span class="spacer"></span>
@@ -4021,13 +4063,30 @@
         </div>
       </form>`, (d) => {
       const boxes = [...d.querySelectorAll('.attend-row input')];
-      const updateCount = () => { $('#att-count', d).textContent = `${boxes.filter((b) => b.checked).length} de ${boxes.length} presentes`; };
-      boxes.forEach((b) => b.addEventListener('change', updateCount));
+      const rowOf = (b) => b.closest('.attend-row');
+      const isNS = (b) => rowOf(b).classList.contains('ns');
+      const setNS = (b, on) => {
+        rowOf(b).classList.toggle('ns', on);
+        const t = rowOf(b).querySelector('.att-ns'); if (t) t.setAttribute('aria-pressed', String(on));
+        if (on) b.checked = false;
+      };
+      const updateCount = () => {
+        const ns = boxes.filter(isNS).length;
+        $('#att-count', d).textContent = `${boxes.filter((b) => b.checked).length} de ${boxes.length} presentes${ns ? ` · ${ns} não ${ns === 1 ? 'escalado' : 'escalados'}` : ''}`;
+      };
+      // Marcar presença tira o "Não escalado" (e vice-versa)
+      boxes.forEach((b) => b.addEventListener('change', () => { if (b.checked) setNS(b, false); updateCount(); }));
+      d.querySelectorAll('.att-ns').forEach((t) => t.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const b = rowOf(t).querySelector('input');
+        setNS(b, !isNS(b)); updateCount();
+      }));
       updateCount();
-      $('#att-going', d).addEventListener('click', () => { boxes.forEach((b) => { b.checked = rsvp[b.value] === true; }); updateCount(); });
-      $('#att-none', d).addEventListener('click', () => { boxes.forEach((b) => { b.checked = false; }); updateCount(); });
+      $('#att-going', d).addEventListener('click', () => { boxes.forEach((b) => { setNS(b, false); b.checked = rsvp[b.value] === true; }); updateCount(); });
+      $('#att-none', d).addEventListener('click', () => { boxes.forEach((b) => { setNS(b, false); b.checked = false; }); updateCount(); });
+      $('#att-out', d)?.addEventListener('click', () => { boxes.forEach((b) => { if (outOfTeams(b.value)) setNS(b, true); }); updateCount(); });
       // Selecionar todos: marca todos os membros (se houver busca, só os que aparecem na lista)
-      $('#att-all', d).addEventListener('click', () => { boxes.forEach((b) => { if (!b.closest('.attend-row').hidden) b.checked = true; }); updateCount(); });
+      $('#att-all', d).addEventListener('click', () => { boxes.forEach((b) => { if (!rowOf(b).hidden) { setNS(b, false); b.checked = true; } }); updateCount(); });
       $('#att-search', d).addEventListener('input', (e) => {
         const q = e.target.value.trim().toLowerCase();
         d.querySelectorAll('.attend-row').forEach((r) => { r.hidden = q && !r.dataset.name.includes(q); });
@@ -4037,7 +4096,7 @@
         const submit = $('button[type=submit]', d);
         submit.disabled = true;
         try {
-          await api.saveAttendance(ev.id, boxes.map((b) => ({ user_id: b.value, present: b.checked })));
+          await api.saveAttendance(ev.id, boxes.map((b) => ({ user_id: b.value, present: b.checked, not_selected: !b.checked && isNS(b) })));
           dlg.close();
           toast('Presença salva');
           await after();
@@ -4060,6 +4119,7 @@
         const was = ev.attendance.some((a) => a.user_id === m.id && a.present);
         const r = ev.rsvps.find((x) => x.user_id === m.id);
         if (r?.absence_id && !was) return; // ausência programada: fica fora da frequência
+        if (!was && ev.attendance.some((a) => a.user_id === m.id && isNotSel(a))) return; // não escalado (Rito/Torres): fica fora da frequência
         row.total++;
         if (was) { row.present++; if (!row.last) row.last = ev.starts_at; }
         if (r?.going) row.confirmed++;
@@ -7939,7 +7999,8 @@
       const wars = evs.filter((e) => resBy[e.id]).sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
       const wins = wars.filter((e) => resBy[e.id].outcome === 'win').length;
       // Membros piloto (sem conta própria no jogo) não entram na presença, nas entradas e saídas nem nas contagens
-      const attOf = (e) => e.attendance.filter((a) => !pilotIds.has(a.user_id));
+      // "Não escalado" (Rito/Torres) não entra na taxa de presença
+      const attOf = (e) => e.attendance.filter((a) => !pilotIds.has(a.user_id) && !isNotSel(a));
       const att = evs.filter((e) => attOf(e).length);
       const rate = att.length ? att.reduce((s, e) => s + attOf(e).filter((a) => a.present).length / attOf(e).length, 0) / att.length : null;
       const joins = mlog.filter((l) => !pilotIds.has(l.user_id) && l.to_role === 'member' && ['pending', 'former'].includes(l.from_role) && inSpan(Date.parse(l.changed_at), p));
@@ -8159,7 +8220,7 @@
     const oldest = lastN.length ? Date.parse(lastN[lastN.length - 1].starts_at) : 0;
     const lastPresence = (m) => past.filter((e) => e.attendance.some((a) => a.user_id === m.id && a.present)).map((e) => Date.parse(e.starts_at)).sort((a, b) => b - a)[0];
     const inactive = lastN.length < N ? [] : members.filter((m) => (Date.parse(m.created_at || 0) || 0) < oldest
-      && lastN.every((e) => !e.attendance.some((a) => a.user_id === m.id && a.present)
+      && lastN.every((e) => !e.attendance.some((a) => a.user_id === m.id && (a.present || isNotSel(a)))
         && !e.rsvps.some((r) => r.user_id === m.id && r.absence_id)))
       .map((m) => ({ m, last: lastPresence(m), answered: lastN.filter((e) => e.rsvps.some((r) => r.user_id === m.id)).length }))
       .sort((a, b) => (a.last || 0) - (b.last || 0) || byName(a.m, b.m));

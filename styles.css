@@ -1855,3 +1855,21 @@ fieldset.invalid { border-color: #ef4444; }
   .m-nav-item.on { box-shadow: inset 0 -2px 0 var(--accent-hi); }
   .m-nav-l { flex: none; }
 }
+
+/* ---------- Presença: "Não escalado" (Rito e Torres) ---------- */
+.att-ns { flex: none; padding: 4px 9px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted);
+  font: inherit; font-size: .78rem; white-space: nowrap; cursor: pointer; }
+.att-ns:hover { color: var(--text); border-color: #7a5a3a; }
+.attend-row.ns { background: rgba(120, 140, 170, .08); }
+.attend-row.ns .att-ns { background: #3b4a63; border-color: #6d84a8; color: #fff; }
+.attend-row.ns .name { color: var(--muted); }
+.att-team { color: var(--muted); white-space: nowrap; }
+.att-ns-hint { padding: 7px 10px; border: 1px solid rgba(109, 132, 168, .45); border-radius: 8px; background: rgba(59, 74, 99, .18); }
+.al-sec.ns { border-color: rgba(109, 132, 168, .5); }
+@media (max-width: 760px) {
+  .attend-row { flex-wrap: wrap; row-gap: 4px; }
+  .attend-row .att-team { order: 4; margin-left: 66px; }
+  .attend-row .att-ns { order: 5; margin-left: auto; }
+  .dialog #att-form > .row.end:last-child { flex-wrap: wrap; row-gap: 8px; }
+  #att-form #att-count { flex-basis: 100%; text-align: center; }
+}
