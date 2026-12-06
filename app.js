@@ -596,7 +596,7 @@
         // Conta sem login, pilotada pelo usuário da demonstração
         { id: 'm1', google_name: '', game_name: 'Ceifador', role: 'member', managed: true, created_at: day(-30, 20), ...randomBuild() },
       ],
-      contacts: [{ user_id: 'u1', phone: '(11) 98765-4321' }, { user_id: 'u3', phone: '(21) 99876-5432' }],
+      contacts: [{ user_id: 'u1', phone: '(11) 98765-4321' }, { user_id: 'u3', phone: '(21) 99876-5432' }, { user_id: 'p1', phone: '+55 21 99876-5432' }],
       events: [
         { id: 1, title: 'Guerra das Sombras', description: 'Todos online 15 min antes. Tragam poções!', starts_at: day(1, 20, 30), team_format: 'guerra', team_count: 10, rsvp_close_minutes: 120, teams_locked: true },
         { id: 2, title: 'Portões Demoníacos', description: '', starts_at: day(2, 21), team_format: null, team_count: 10 },
@@ -9329,6 +9329,38 @@
       return `<a class="phone" href="tel:${esc(ph.replace(/[^\d+]/g, ''))}">📞 ${esc(ph)}</a>`;
     };
     const searchText = (m) => [displayName(m), m.google_name, ...oldNames(m.id)].join(' ').toLowerCase();
+    // ---------- Possível conta duplicada (mesma pessoa entrando com outro Google ou outro e-mail) ----------
+    // Compara com membros ativos e ex-membros: mesmo telefone, mesmo nome do Google ou nick parecido
+    const phoneKey = (ph) => { const d = String(ph || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-9) : ''; };
+    const nickKey = (n) => norm(n).replace(/[^a-z0-9]/g, '');
+    const nickClose = (a, b) => {
+      if (!a || !b) return false;
+      if (a === b) return a.length >= 3;
+      const [sh, lo] = a.length <= b.length ? [a, b] : [b, a];
+      return sh.length >= 5 && lo.includes(sh);
+    };
+    const dupPool = sorted.filter((x) => ACTIVE_ROLES.includes(x.role) || x.role === 'former');
+    const dupOf = (m) => {
+      if (m.managed) return [];
+      const ph = phoneKey(phones[m.id]);
+      const gn = norm(m.google_name);
+      const nicks = [...new Set([displayName(m), m.game_name, ...oldNames(m.id)].map(nickKey).filter(Boolean))];
+      return dupPool.filter((x) => x.id !== m.id).map((x) => {
+        const why = [];
+        if (ph && ph === phoneKey(phones[x.id])) why.push('mesmo telefone');
+        if (gn.length >= 4 && !x.managed && gn === norm(x.google_name)) why.push('mesmo nome no Google/e-mail');
+        const xn = [...new Set([displayName(x), x.game_name, ...oldNames(x.id)].map(nickKey).filter(Boolean))];
+        if (nicks.some((a) => xn.some((b) => nickClose(a, b)))) why.push('nick parecido');
+        return { x, why };
+      }).filter((d) => d.why.length);
+    };
+    const dupText = (list) => list.map((d) => `${displayName(d.x)}${d.x.role === 'former' ? ' (ex-membro)' : ''} (${d.why.join(', ')})`).join('; ');
+    const dupNote = (m) => {
+      const list = dupOf(m);
+      if (!list.length) return '';
+      return `<div class="dup-warn">⚠️ <b>Possível conta duplicada</b> de ${list.map((d) => `<a class="member-link" href="#/membro/${encodeURIComponent(d.x.id)}">${esc(displayName(d.x))}</a>${d.x.role === 'former' ? ' <span class="muted">(ex-membro)</span>' : ''} <span class="muted">· ${esc(d.why.join(', '))}</span>`).join('<br>')}
+        <div class="muted small">Se for a mesma pessoa, recuse e peça para ela entrar com o mesmo e-mail/Google da conta antiga.</div></div>`;
+    };
     const formerly = (m) => { const n = [...new Set(oldNames(m.id))].filter((x) => x !== displayName(m) && x !== m.google_name); return n.length ? `<span class="formerly">antes: ${esc(n.join(', '))}</span>` : ''; };
     const histBtn = (m) => (histBy[m.id]?.length
       ? `<button class="btn small ghost" data-history="${esc(m.id)}" title="Ver histórico de alterações">🕘 ${histBy[m.id].length}</button>` : '');
@@ -9346,6 +9378,7 @@
         <small>${m.managed ? 'conta sem login' : (m.game_name ? esc(m.google_name) : '')} ${phoneLink(m)}</small>
         ${isPilotOnly(m) ? pilotLine(m)
           : m.char_class ? `<div class="member-build">${classTag(m.char_class)} <span>${esc(CLASS[m.char_class].label)}</span><span class="chip-stats">${statsLine(m)}</span></div>` : '<div class="member-build muted small">Classe e atributos não informados</div>'}
+        ${m.role === 'pending' && isOfficer() ? dupNote(m) : ''}
       </div>${m.role !== 'pending' && (canRename(m) || canChangeKind(m) || histBy[m.id]?.length || /<(button|select)/.test(ctrl)) ? '<button type="button" class="btn small ghost member-more" aria-label="Ações" aria-expanded="false" title="Ações">⋯</button>' : ''}${canRename(m) ? `<button class="btn small ghost" data-rename="${esc(m.id)}" title="Editar o nick de ${esc(displayName(m))}">✎ Nick</button>` : ''}${kindBtn(m)}${histBtn(m)}${ctrl}</div>`;
 
     // Seções da página (menu lateral): pendências, estatísticas, membros ativos, só pilotos, ex-membros e aprovações
@@ -9508,7 +9541,13 @@
       e.target.disabled = true;
       try { await exportMembersCsv(phones); } catch (err) { fail(err); } finally { e.target.disabled = false; }
     });
-    main.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => change(b.dataset.approve, 'member', 'Membro aprovado')));
+    main.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', async () => {
+      const m = pending.find((x) => x.id === b.dataset.approve);
+      const dups = m ? dupOf(m) : [];
+      if (dups.length && !(await confirmDialog(`⚠️ ${displayName(m)} pode ser uma conta duplicada de ${dupText(dups)}. `
+        + 'Se for a mesma pessoa, o melhor é recusar e pedir para ela entrar com o mesmo e-mail/Google da conta antiga. Aprovar mesmo assim?', 'Aprovar mesmo assim'))) return;
+      change(b.dataset.approve, 'member', 'Membro aprovado');
+    }));
     const decide = (approve) => (b) => b.addEventListener('click', async () => {
       const [acc, pilot] = (approve ? b.dataset.prApprove : b.dataset.prDeny).split('|');
       try { await api.decidePilotAccess(acc, pilot, approve); toast(approve ? 'Piloto aprovado' : 'Pedido recusado'); await viewMembers(); } catch (e) { fail(e); }

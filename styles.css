@@ -1873,3 +1873,9 @@ fieldset.invalid { border-color: #ef4444; }
   .dialog #att-form > .row.end:last-child { flex-wrap: wrap; row-gap: 8px; }
   #att-form #att-count { flex-basis: 100%; text-align: center; }
 }
+
+/* ---------- Aprovação: possível conta duplicada ---------- */
+.dup-warn { margin-top: 8px; padding: 8px 10px; border: 1px solid rgba(220, 170, 82, .55); border-radius: 8px; background: rgba(107, 74, 18, .25);
+  font-size: .86rem; line-height: 1.45; }
+.dup-warn .member-link { font-weight: 700; }
+.dup-warn .small { margin-top: 4px; }
