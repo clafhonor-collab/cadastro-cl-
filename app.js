@@ -6849,6 +6849,8 @@
         : !band.count ? `<p class="muted">Nenhum outro membro com Ressonância entre ${fmtNum(band.lo)} e ${fmtNum(band.hi)}.</p>`
           : cmpRows(band.avg, 'Média da faixa');
 
+    // Codinome (só líder e oficiais): dá, troca ou remove direto do perfil
+    const cnProfBtn = isOfficer() ? `<button class="btn small" id="btn-codename" title="Só a liderança vê o codinome">🏷 ${codename(me.id) ? 'Alterar codinome' : 'Dar codinome'}</button>` : '';
     main.innerHTML = `
       ${self ? '' : backRow('#/membros', 'Membros')}
       <div class="page-head">
@@ -6868,8 +6870,8 @@
               : me.char_class ? `<div class="member-build">${classTag(me.char_class)} <span>${esc(CLASS[me.char_class].label)}</span><span class="chip-stats">${statsLine(me)}</span></div>` : ''}
             ${!po && me.is_pilot ? '<div class="muted small">✈️ Também é piloto</div>' : ''}
           </div>
-          ${self ? `<div class="row me-actions"><button class="btn small" id="btn-photo-pf">📷 ${me.custom_avatar_url ? 'Trocar foto' : 'Enviar foto'}</button><button class="btn small" id="btn-edit-pf">✎ Editar perfil</button>${ACTIVE_ROLES.includes(me.role) ? '<a class="btn small" href="#/minhas-configuracoes">⚙️ Minhas configurações</a>' : ''}</div>`
-            : canRename(me) || canChangeKind(me) || canLeaderBuild(me) || (canActAs(me.id) && ACTIVE_ROLES.includes(me.role)) ? `<div class="row me-actions">${canActAs(me.id) && ACTIVE_ROLES.includes(me.role) ? `<a class="btn small" href="#/minhas-configuracoes/${encodeURIComponent(me.id)}">⚙️ Configurações</a>` : ''}${canLeaderBuild(me) ? '<button class="btn small" id="btn-lead-build" title="Só o líder: alterar classe e atributos desta conta">✎ Editar perfil</button>' : ''}${canRename(me) ? '<button class="btn small" id="btn-rename">✎ Editar nick</button>' : ''}${canChangeKind(me) ? `<button class="btn small" id="btn-kind">${po ? '🎮 Tornar jogador' : '✈️ Tornar membro piloto'}</button>` : ''}</div>` : ''}
+          ${self ? `<div class="row me-actions"><button class="btn small" id="btn-photo-pf">📷 ${me.custom_avatar_url ? 'Trocar foto' : 'Enviar foto'}</button><button class="btn small" id="btn-edit-pf">✎ Editar perfil</button>${ACTIVE_ROLES.includes(me.role) ? '<a class="btn small" href="#/minhas-configuracoes">⚙️ Minhas configurações</a>' : ''}${cnProfBtn}</div>`
+            : canRename(me) || canChangeKind(me) || canLeaderBuild(me) || isOfficer() || (canActAs(me.id) && ACTIVE_ROLES.includes(me.role)) ? `<div class="row me-actions">${canActAs(me.id) && ACTIVE_ROLES.includes(me.role) ? `<a class="btn small" href="#/minhas-configuracoes/${encodeURIComponent(me.id)}">⚙️ Configurações</a>` : ''}${canLeaderBuild(me) ? '<button class="btn small" id="btn-lead-build" title="Só o líder: alterar classe e atributos desta conta">✎ Editar perfil</button>' : ''}${canRename(me) ? '<button class="btn small" id="btn-rename">✎ Editar nick</button>' : ''}${cnProfBtn}${canChangeKind(me) ? `<button class="btn small" id="btn-kind">${po ? '🎮 Tornar jogador' : '✈️ Tornar membro piloto'}</button>` : ''}</div>` : ''}
         </div>
       </div>
 
@@ -6926,6 +6928,7 @@
       });
     });
     $('#btn-rename')?.addEventListener('click', () => openRenameDialog(me, () => viewMyPanel(userId)));
+    $('#btn-codename')?.addEventListener('click', () => openCodenameDialog(me, () => viewMyPanel(userId)));
     $('#btn-lead-build')?.addEventListener('click', () => openLeaderBuild(me, () => viewMyPanel(userId)));
     $('#btn-kind')?.addEventListener('click', () => openKindDialog(me, () => viewMyPanel(userId)));
     $('#btn-pr-fill')?.addEventListener('click', () => openProfile());
