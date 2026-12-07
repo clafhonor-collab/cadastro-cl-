@@ -3,3 +3,15 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Arquivos pessoais e sensíveis que nunca devem ir para o site
+# (prints com tokens, conversas de WhatsApp, capturas de tela, chaves)
+Vulnera*/
+WhatsApp Image*
+WhatsApp Video*
+Screenshot*
+Captura de tela*
+*.env
+.env*
+*.pem
+*.key

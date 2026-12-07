@@ -124,7 +124,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   // Botão "← Voltar" com o mesmo visual do "+ Novo evento"
-  const backBtn = (href, label) => `<a href="${href}" class="btn back-btn">← ${label}</a>`;
+  const backBtn = (href, label) => `<a href="${esc(href)}" class="btn back-btn">← ${esc(label)}</a>`;
   const backRow = (href, label) => `<p class="back-row">${backBtn(href, label)}</p>`;
   const pad = (n) => String(n).padStart(2, '0');
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj?.[k] ?? null]));
@@ -160,14 +160,6 @@
     return { outcome: o?.outcome === 'loss' ? 'loss' : 'win', opponent: t(o?.opponent, 60), score_us: n(o?.score_us), score_them: n(o?.score_them), notes: t(o?.notes, 1000) };
   }
   const scoreText = (r) => (r.score_us == null && r.score_them == null ? '' : `${r.score_us ?? '–'} × ${r.score_them ?? '–'}`);
-
-  // Nome parcial para a tela de login ("Valkyria" → "Va*****a"); igual à função login_lookup do banco
-  const maskName = (s) => String(s || '').split(' ').filter(Boolean).map((w) => {
-    const c = [...w];
-    if (c.length <= 2) return c[0] + '*'.repeat(c.length - 1);
-    if (c.length <= 4) return c[0] + '*'.repeat(c.length - 2) + c[c.length - 1];
-    return c.slice(0, 2).join('') + '*'.repeat(c.length - 3) + c[c.length - 1];
-  }).join(' ');
 
   function supabaseApi() {
     const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {
@@ -1124,7 +1116,7 @@
       onAuthChange(cb) { listener = cb; },
       async signIn() { user = { id: 'u0' }; listener(user); },
       // Na demonstração, "lider@exemplo.com" é a conta do líder; qualquer outro e-mail é conta nova; o código é 123456
-      async lookupEmail(email) { return email === 'lider@exemplo.com' ? maskName(displayName(profile('u0'))) : null; },
+      async lookupEmail(email) { return email === 'lider@exemplo.com' ? 'ok' : null; },
       async sendEmailCode(email, create = false, name = null) {
         if (!/@/.test(email)) throw new Error('E-mail inválido');
         demoSignup = create ? { email, name } : null;
@@ -2807,7 +2799,7 @@
             <button class="btn primary le-wide" id="le-next" type="submit">Continuar</button>
           </div>
           <div class="le-step" data-step="found" hidden>
-            <p class="le-who">Você está entrando como<br><b id="le-name"></b></p>
+            <p class="le-who">✅ Encontramos uma conta do clã com este e-mail.</p>
             <p class="muted small" style="margin:0 0 10px;text-align:center">Vamos enviar um código para <b class="le-to"></b>.</p>
             <div class="row" style="justify-content:center">
               <button class="btn primary" id="le-confirm" type="button">Sim, enviar código</button>
@@ -2871,7 +2863,7 @@
       const btn = $('#le-next'); btn.disabled = true; msg('');
       try {
         const name = await api.lookupEmail(email);
-        if (name) { $('#le-name').textContent = name; step('found'); } else step('new');
+        if (name) step('found'); else step('new');
       } catch (err) { msg(EMAIL_ERR(err)); } finally { btn.disabled = false; }
     });
     const send = async (btn, create, name) => {

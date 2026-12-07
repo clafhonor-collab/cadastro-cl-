@@ -368,6 +368,13 @@ Para adicionar, trocar ou remover um link, edite a lista `UTIL_LINKS` no [`app.j
 O site roda no navegador e conversa direto com o Supabase. Por isso, **qualquer pessoa logada consegue fazer as mesmas consultas fora do site** (Postman, console do navegador), usando o próprio login. Isso é normal e não dá para impedir.
 A chave do `config.js` é pública de propósito. A chave secreta do Supabase (`service_role`) **nunca** deve ir para o site.
 
+Proteções do próprio site (verificação de segurança de dezembro/2026):
+- **CSP restrita** (`index.html`): só o arquivo exato do supabase-js no jsDelivr e só o login do Google (`accounts.google.com/gsi/`) podem rodar scripts. **Ao trocar a versão do supabase-js**, atualize o endereço na CSP e o `integrity`, senão o site não carrega.
+- **`frame-guard.js`**: o site não abre escondido dentro de outro site (proteção contra clickjacking, já que o GitHub Pages não permite o cabeçalho `X-Frame-Options`).
+- **Nomes sem `<` e `>`** ([`supabase/seguranca_nomes_login.sql`](supabase/seguranca_nomes_login.sql)): nick e nome da conta têm esses caracteres removidos no banco, e o site trata todo texto antes de mostrar.
+- **Login por e-mail** só diz se existe uma conta com aquele e-mail; não mostra mais o nome do dono.
+- **`.gitignore`** bloqueia prints, conversas de WhatsApp, a pasta `Vulnera` e arquivos de chaves.
+
 O que protege os dados são as **regras do banco (RLS)** e as funções, que valem para qualquer consulta, de dentro ou de fora do site:
 - **Membro comum lê só o que o site mostra para ele:**
   - os eventos;
