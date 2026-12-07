@@ -412,6 +412,8 @@
       async deleteServiceAd(id) { ok(await sb.rpc('delete_service_ad', { p_id: id })); },
       async serviceInterest(adId, message, on = true) { ok(await sb.rpc('service_interest', { p_ad: adId, p_message: message || null, p_on: !!on })); },
       async markServiceInterestsSeen() { ok(await sb.rpc('mark_service_interests_seen')); },
+      async setServiceAdActive(id, active) { ok(await sb.rpc('set_service_ad_active', { p_id: id, p_active: !!active })); },
+      async reviewServiceAd(id, approve, note) { ok(await sb.rpc('review_service_ad', { p_id: id, p_approve: !!approve, p_note: note || null })); },
       async savePilotOffer(about, active) { ok(await sb.rpc('save_pilot_offer', { p_about: about, p_active: !!active })); },
       async deletePilotOffer(pilotId) { ok(await sb.rpc('delete_pilot_offer', { p_pilot: pilotId })); },
       async reviewPilotOffer(pilotId, approve, note) { ok(await sb.rpc('review_pilot_offer', { p_pilot: pilotId, p_approve: !!approve, p_note: note || null })); },
@@ -743,7 +745,9 @@
       { id: 901, author_id: 'u3', category: 'farm_dg', title: 'Farm de DG no Inferno 4', description: 'Faço suas DGs diárias e as runas lendárias à noite. Rápido e com cuidado com a sua conta.', price: '300 platina por noite', contact: 'Chama no Discord: sombra#1234', active: true, created_at: day(-4, 20), updated_at: day(-4, 20) },
       { id: 902, author_id: 'u5', category: 'assessoria', title: 'Assessoria de build e gemas', description: 'Analiso a sua conta e monto um plano de gemas, set e paragon para subir de Ressonância gastando pouco.', price: 'A combinar', contact: 'No jogo ou no Discord do clã', active: true, created_at: day(-2, 18), updated_at: day(-1, 9) },
       { id: 903, author_id: 'u0', category: 'farm_bestiario', title: 'Completo o seu Bestiário', description: 'Farm das páginas do Bestiário nas zonas que faltam para você. Entrego o relatório do que foi feito.', price: null, contact: null, active: true, created_at: day(-6, 21), updated_at: day(-6, 21) },
+      { id: 904, author_id: 'u6', category: 'platina', title: 'Vendo platina no mercado', description: 'Tenho platina para vender pelo mercado do jogo. Entrego na hora combinada.', price: '1.000 platina', contact: 'Me chama no jogo', active: true, created_at: day(0, 10), updated_at: day(0, 10), status: 'pending' },
     ];
+    db.serviceAds.forEach((a) => { a.status ||= 'approved'; a.pending ??= null; a.review_note ??= null; a.edit_note ??= null; a.reviewed_by ??= null; a.reviewed_at ??= null; });
     db.serviceInterests = [
       { id: 951, ad_id: 903, user_id: 'u4', message: 'Me faltam as páginas de Bilefen. Quanto fica?', created_at: day(0, 7), seen_at: null },
     ];
@@ -1591,15 +1595,35 @@
         if (!isMember()) throw new Error('Só membros do clã veem os serviços');
         const me = state.user.id;
         const activeAuthor = (id) => ACTIVE_ROLES.includes(profile(id)?.role);
-        const ads = db.serviceAds.filter((a) => activeAuthor(a.author_id) && (a.active || a.author_id === me))
+        const rv = isLeader() || (isOfficer() && permMode('services_review') !== 'deny');
+        const ads = db.serviceAds.filter((a) => activeAuthor(a.author_id) && ((a.status === 'approved' && a.active) || a.author_id === me || (rv && (a.status !== 'approved' || a.pending))))
           .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
           .map((a) => ({ ...a, author_name: displayName(profile(a.author_id)), mine: a.author_id === me,
+            pending: a.author_id === me || rv ? a.pending : null, review_note: a.author_id === me || rv ? a.review_note : null,
+            edit_note: a.author_id === me ? a.edit_note : null, reviewed_by_name: a.reviewed_by && (a.author_id === me || rv) ? displayName(profile(a.reviewed_by)) : null,
             interested: db.serviceInterests.some((i) => i.ad_id === a.id && i.user_id === me),
             interest_count: a.author_id === me ? db.serviceInterests.filter((i) => i.ad_id === a.id).length : null }));
         const mineIds = new Set(db.serviceAds.filter((a) => a.author_id === me).map((a) => a.id));
         const interests = db.serviceInterests.filter((i) => mineIds.has(i.ad_id)).sort((a, b) => b.created_at.localeCompare(a.created_at))
           .map((i) => ({ ...i, user_name: displayName(profile(i.user_id)) }));
-        return { ads, interests };
+        return { reviewer: rv, ads, interests };
+      },
+      async setServiceAdActive(id, active) {
+        const a = db.serviceAds.find((x) => x.id === id && x.author_id === state.user.id);
+        if (!a) throw new Error('Anúncio não encontrado ou não é seu');
+        a.active = !!active;
+      },
+      async reviewServiceAd(id, approve, note) {
+        if (!(isLeader() || (isOfficer() && permMode('services_review') !== 'deny'))) throw new Error('Você não tem permissão para aprovar anúncios de Services');
+        const a = db.serviceAds.find((x) => x.id === id);
+        if (!a) throw new Error('Anúncio não encontrado');
+        if (a.author_id === state.user.id && !isLeader()) throw new Error('Outra pessoa da staff precisa aprovar o seu anúncio');
+        const now = new Date().toISOString(); const n = String(note || '').trim().slice(0, 300) || null;
+        if (a.status === 'pending') Object.assign(a, { status: approve ? 'approved' : 'rejected', review_note: approve ? null : n, reviewed_by: state.user.id, reviewed_at: now, ...(approve ? { updated_at: now } : {}) });
+        else if (a.pending) {
+          if (approve) Object.assign(a, a.pending, { pending: null, edit_note: null, reviewed_by: state.user.id, reviewed_at: now, updated_at: now });
+          else Object.assign(a, { pending: null, edit_note: n || 'Edição recusada', reviewed_by: state.user.id, reviewed_at: now });
+        } else throw new Error('Este anúncio não está aguardando revisão');
       },
       async saveServiceAd(id, o) {
         if (!isMember()) throw new Error('Só membros do clã publicam serviços');
@@ -1613,12 +1637,16 @@
         if (!id) {
           if (db.serviceAds.filter((a) => a.author_id === me).length >= 5) throw new Error('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.');
           const nid = db.nextId++;
-          db.serviceAds.push({ id: nid, author_id: me, ...f, created_at: now, updated_at: now });
+          db.serviceAds.push({ id: nid, author_id: me, ...f, created_at: now, updated_at: now, status: 'pending', pending: null, review_note: null, edit_note: null, reviewed_by: null, reviewed_at: null });
           return nid;
         }
         const a = db.serviceAds.find((x) => x.id === id && x.author_id === me);
         if (!a) throw new Error('Anúncio não encontrado ou não é seu');
-        Object.assign(a, f, { updated_at: now });
+        const content = { category: f.category, title: f.title, description: f.description, price: f.price, contact: f.contact };
+        if (a.status === 'approved') {
+          const same = Object.keys(content).every((k) => (a[k] ?? null) === (content[k] ?? null));
+          Object.assign(a, { pending: same ? null : content, edit_note: same ? a.edit_note : null, active: f.active });
+        } else Object.assign(a, content, { active: f.active, status: 'pending', review_note: null, updated_at: now });
         return id;
       },
       async deleteServiceAd(id) {
@@ -1632,7 +1660,7 @@
         const me = state.user.id;
         if (!on) { db.serviceInterests = db.serviceInterests.filter((i) => !(i.ad_id === adId && i.user_id === me)); return; }
         const a = db.serviceAds.find((x) => x.id === adId);
-        if (!a || !a.active) throw new Error('Este anúncio não está disponível');
+        if (!a || !a.active || a.status !== 'approved') throw new Error('Este anúncio não está disponível');
         if (a.author_id === me) throw new Error('Este anúncio é seu');
         db.serviceInterests = db.serviceInterests.filter((i) => !(i.ad_id === adId && i.user_id === me));
         db.serviceInterests.push({ id: db.nextId++, ad_id: adId, user_id: me, message: String(message || '').trim().slice(0, 300) || null, created_at: new Date().toISOString(), seen_at: null });
@@ -2198,6 +2226,9 @@
     { group: 'Clãs rivais', items: [
       { key: 'rivals_view', label: 'Ver os clãs rivais', desc: 'Estatísticas dos outros clãs, compartilhadas com o INFERNUM, no menu 📊. Os oficiais veem a cópia guardada no nosso banco, atualizada quando você abre a página' },
       { key: 'rivals_import', label: 'Importar e apagar leituras', desc: 'Enviar a planilha de mapeamento (Scout) e apagar leituras (vale para os dois clãs). Sempre passa pela sua autorização: só o seu login conversa com o banco do INFERNUM', approval: true, forced: true },
+    ] },
+    { group: 'Services', items: [
+      { key: 'services_review', label: 'Aprovar anúncios de Services', desc: 'Aprovar ou recusar os anúncios de serviços dos membros e as edições deles (o “Preciso de piloto” não passa por aprovação)' },
     ] },
     { group: 'Malah News', items: [
       { key: 'news_publish', label: 'Publicar e editar edições', approval: true },
@@ -9266,22 +9297,45 @@
       return;
     }
     const fmtD = (iso) => new Date(iso).toLocaleDateString('pt-BR');
+    const approvedAd = (a) => (a.status || 'approved') === 'approved';
+    const meta = (a) => (a.price || a.contact ? `<div class="sv-meta">${a.price ? `<span title="Preço">💰 ${esc(a.price)}</span>` : ''}${a.contact ? `<span title="Contato">💬 ${esc(a.contact)}</span>` : ''}</div>` : '');
     const mineAds = board.ads.filter((a) => a.mine);
-    const others = board.ads.filter((a) => !a.mine && a.active);
+    const others = board.ads.filter((a) => !a.mine && a.active && approvedAd(a));
+    // Staff: anúncios novos e edições aguardando aprovação (ninguém aprova o próprio, só o líder)
+    const reviewer = !!board.reviewer;
+    const toReview = reviewer ? board.ads.filter((a) => (a.status === 'pending' || a.pending) && (!a.mine || isLeader())) : [];
+    const rejectedAds = reviewer ? board.ads.filter((a) => a.status === 'rejected' && !a.mine) : [];
+    const reviewedBy = (a) => (a.reviewed_by_name ? ` por ${esc(a.reviewed_by_name)}` : '');
+    const myStatus = (a) => (a.status === 'pending' ? '<p class="sv-st c-gold small">⏳ Aguardando aprovação da staff: ainda não aparece para os membros.</p>'
+      : a.status === 'rejected' ? `<p class="sv-st c-no small">✖ Recusado${reviewedBy(a)}${a.review_note ? `: “${esc(a.review_note)}”` : ''}. Edite e salve para enviar de novo.</p>`
+      : a.pending ? '<p class="sv-st c-gold small">✏️ Edição aguardando a revisão da staff. Até lá, os membros veem o texto aprovado.</p>'
+      : a.edit_note ? `<p class="sv-st c-no small">✖ Sua última edição foi recusada${reviewedBy(a)}: “${esc(a.edit_note)}”. O texto aprovado continua publicado.</p>`
+      : `<p class="sv-st small ${a.active ? 'c-yes' : 'muted'}">${a.active ? '● Aprovado: aparece para os membros' : '● Pausado: não aparece para os membros'}</p>`);
+    const diffRow = (label, before, after) => ((before ?? '') === (after ?? '') ? '' : `<div class="sv-diff-row"><span class="muted small">${label}</span><div><s>${esc(before || '—')}</s></div><div><b>${esc(after || '—')}</b></div></div>`);
+    const reviewCard = (a) => `<article class="card sv-ad sv-review" data-ad="${a.id}">
+        <div class="sv-ad-top">${SERVICE_CAT[a.pending?.category || a.category] ? `<span class="sv-cat sv-cat-${esc(a.pending?.category || a.category)}">${SERVICE_CAT[a.pending?.category || a.category].icon} ${esc(SERVICE_CAT[a.pending?.category || a.category].label)}</span>` : ''}
+          ${a.status === 'rejected' ? `<span class="badge">Recusado${reviewedBy(a)}</span>` : a.pending && a.status === 'approved' ? '<span class="badge">✏️ Edição</span>' : '<span class="badge">Novo</span>'}<span class="spacer"></span><span class="muted small">${fmtD(a.updated_at)}</span></div>
+        <div class="sv-by muted small">por <b>${esc(a.author_name)}</b>${a.mine ? ' (você)' : ''}</div>
+        ${a.pending && a.status === 'approved' ? `<div class="sv-diff">${diffRow('Categoria', SERVICE_CAT[a.category]?.label, SERVICE_CAT[a.pending.category]?.label)}${diffRow('Título', a.title, a.pending.title)}${diffRow('Descrição', a.description, a.pending.description)}${diffRow('Preço', a.price, a.pending.price)}${diffRow('Contato', a.contact, a.pending.contact)}</div>`
+          : `<h3 class="sv-title">${esc(a.title)}</h3><p class="sv-desc">${esc(a.description)}</p>${meta(a)}`}
+        ${a.status === 'rejected' && a.review_note ? `<p class="small c-no" style="margin:0">Motivo: “${esc(a.review_note)}”</p>` : ''}
+        ${a.status !== 'rejected' ? `<div class="row sv-actions"><span class="spacer"></span><button class="btn small ghost danger" data-sv-reject="${a.id}">Recusar</button><button class="btn small primary" data-sv-approve="${a.id}">Aprovar</button></div>` : ''}
+      </article>`;
     const interestsOf = (id) => board.interests.filter((i) => i.ad_id === id);
     const count = (k) => others.filter((a) => a.category === k).length;
     const catTag = (k) => `<span class="sv-cat sv-cat-${esc(k)}">${SERVICE_CAT[k]?.icon || '🧰'} ${esc(SERVICE_CAT[k]?.label || 'Outros')}</span>`;
-    const meta = (a) => (a.price || a.contact ? `<div class="sv-meta">${a.price ? `<span title="Preço">💰 ${esc(a.price)}</span>` : ''}${a.contact ? `<span title="Contato">💬 ${esc(a.contact)}</span>` : ''}</div>` : '');
     const adCard = (a) => `<article class="card sv-ad${a.active ? '' : ' paused'}" data-ad="${a.id}">
         <div class="sv-ad-top">${catTag(a.category)}${a.active ? '' : ' <span class="badge">Pausado</span>'}<span class="spacer"></span><span class="muted small">${fmtD(a.updated_at)}</span></div>
         <h3 class="sv-title">${esc(a.title)}</h3>
         <div class="sv-by muted small">por <b>${esc(a.author_name)}</b>${a.mine ? ' (você)' : ''}</div>
         <p class="sv-desc">${esc(a.description)}</p>
         ${meta(a)}
+        ${a.mine ? myStatus(a) : ''}
+        ${a.mine && a.pending && approvedAd(a) ? `<div class="sv-pend"><span class="muted small">Sua edição em revisão:</span><b>${esc(a.pending.title)}</b><div class="small">${esc(a.pending.description)}</div></div>` : ''}
         <div class="row sv-actions">${a.mine ? `
             <button class="btn small" data-sv-edit="${a.id}">✎ Editar</button>
-            <button class="btn small" data-sv-toggle="${a.id}">${a.active ? '⏸ Pausar' : '▶ Ativar'}</button>
-            <button class="btn small" data-sv-link="${a.id}">🔗 Copiar link</button>
+            ${approvedAd(a) ? `<button class="btn small" data-sv-toggle="${a.id}">${a.active ? '⏸ Pausar' : '▶ Ativar'}</button>
+            <button class="btn small" data-sv-link="${a.id}">🔗 Copiar link</button>` : ''}
             <span class="spacer"></span><button class="btn small ghost danger" data-sv-del="${a.id}">Excluir</button>`
           : `${a.interested ? `<span class="c-yes small">✔ Interesse enviado</span><button class="btn small ghost" data-sv-undo="${a.id}">Desistir</button>`
             : `<button class="btn small primary" data-sv-want="${a.id}">🙋 Tenho interesse</button>`}
@@ -9300,6 +9354,9 @@
 
     main.innerHTML = `${head}
       ${pilotCard}
+      ${toReview.length ? `<h2 class="sv-h">🛡 Anúncios aguardando aprovação (${toReview.length})</h2>
+        <p class="muted small" style="margin:-4px 0 8px">Só a staff vê. O anúncio (ou a edição) só aparece para os membros depois de aprovado.</p>
+        <div class="sv-grid">${toReview.map(reviewCard).join('')}</div>` : ''}
       ${mineAds.length ? `<h2 class="sv-h">Seus anúncios (${mineAds.length} de 5)</h2><div class="sv-grid">${mineAds.map(adCard).join('')}</div>` : ''}
       <h2 class="sv-h">Anúncios dos membros</h2>
       <div class="sv-filters">
@@ -9312,13 +9369,25 @@
       </div>
       <div id="sv-list">${shown.length ? `<div class="sv-grid">${shown.map(adCard).join('')}</div>`
         : `<div class="card empty">${others.length ? 'Nenhum anúncio com esse filtro.' : 'Nenhum anúncio ainda. Que tal publicar o primeiro?'}</div>`}</div>
-      <p class="muted small">Os anúncios são combinados entre os membros. Antes de passar a sua conta ou fazer um pagamento, combine tudo direitinho com a pessoa.</p>`;
+      ${rejectedAds.length ? `<details class="former-box" style="margin-top:16px"><summary>Anúncios recusados (${rejectedAds.length}) <span class="muted small">· staff</span></summary>
+        <div class="sv-grid" style="margin-top:8px">${rejectedAds.map(reviewCard).join('')}</div></details>` : ''}
+      <p class="muted small">Os anúncios passam pela aprovação da staff e são combinados entre os membros. Antes de passar a sua conta ou fazer um pagamento, combine tudo direitinho com a pessoa.</p>`;
 
     const refresh = async (msg) => { if (msg) toast(msg); await viewServices(); renderBell(); };
     $('#sv-new').addEventListener('click', () => {
       if (mineAds.length >= 5) { toast('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.', true); return; }
-      openServiceForm(null, () => refresh('Anúncio publicado'));
+      openServiceForm(null, () => refresh('Anúncio enviado! Ele aparece em Services depois que a staff aprovar.'));
     });
+    main.querySelectorAll('[data-sv-approve]').forEach((b) => b.addEventListener('click', async () => {
+      const a = byId(b.dataset.svApprove);
+      const edit = a.pending && a.status === 'approved';
+      if (!(await confirmDialog(edit ? `Aprovar a edição do anúncio de ${a.author_name}? O texto novo substitui o publicado.` : `Aprovar o anúncio “${a.title}” de ${a.author_name}? Ele passa a aparecer para todos os membros.`, 'Aprovar'))) return;
+      try { await api.reviewServiceAd(a.id, true, null); await refresh(edit ? 'Edição aprovada e publicada' : 'Anúncio aprovado e publicado'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-sv-reject]').forEach((b) => b.addEventListener('click', () => {
+      const a = byId(b.dataset.svReject);
+      if (a) openServiceReject(a, () => refresh(a.pending && a.status === 'approved' ? 'Edição recusada' : 'Anúncio recusado'));
+    }));
     main.querySelectorAll('[data-sv-cat]').forEach((b) => b.addEventListener('click', () => { SV.cat = b.dataset.svCat; viewServices(); }));
     const qInput = $('#sv-q');
     qInput.addEventListener('input', () => {
@@ -9330,10 +9399,13 @@
       });
     });
     const byId = (id) => board.ads.find((a) => a.id === Number(id));
-    main.querySelectorAll('[data-sv-edit]').forEach((b) => b.addEventListener('click', () => openServiceForm(byId(b.dataset.svEdit), () => refresh('Anúncio atualizado'))));
+    main.querySelectorAll('[data-sv-edit]').forEach((b) => b.addEventListener('click', () => openServiceForm(byId(b.dataset.svEdit), (kind) => refresh({
+      edit: 'Edição enviada para a revisão da staff. Até lá, os membros continuam vendo o texto aprovado.',
+      resent: 'Anúncio enviado para nova aprovação da staff',
+    }[kind] || 'Anúncio atualizado'))));
     main.querySelectorAll('[data-sv-toggle]').forEach((b) => b.addEventListener('click', async () => {
       const a = byId(b.dataset.svToggle);
-      try { await api.saveServiceAd(a.id, { ...a, active: !a.active }); await refresh(a.active ? 'Anúncio pausado: ele some para os membros' : 'Anúncio ativo de novo'); } catch (e) { fail(e); }
+      try { await api.setServiceAdActive(a.id, !a.active); await refresh(a.active ? 'Anúncio pausado: ele some para os membros' : 'Anúncio ativo de novo'); } catch (e) { fail(e); }
     }));
     main.querySelectorAll('[data-sv-link]').forEach((b) => b.addEventListener('click', () => copy(serviceUrl(b.dataset.svLink), 'Link do anúncio copiado')));
     main.querySelectorAll('[data-sv-del]').forEach((b) => b.addEventListener('click', async () => {
@@ -9359,7 +9431,9 @@
     markScrollHints(main);
   }
 
-  function openServiceForm(ad, after) {
+  function openServiceForm(ad0, after) {
+    // Edição de anúncio aprovado que ainda está em revisão: o formulário mostra o texto novo
+    const ad = ad0 && ad0.pending && (ad0.status || 'approved') === 'approved' ? { ...ad0, ...ad0.pending } : ad0;
     openDialog(`<form class="stack" id="sv-form" novalidate>
         <h2>${ad ? 'Editar anúncio' : 'Publicar anúncio'}</h2>
         <div class="field"><label for="sv-cat">Categoria</label>
@@ -9376,7 +9450,8 @@
         <div class="field"><label for="sv-contact">Como falar com você <span class="muted small">(opcional)</span></label>
           <input id="sv-contact" maxlength="100" value="${esc(ad?.contact || '')}" placeholder="Ex.: Discord fulano, ou me chama no jogo"></div>
         <label class="check-line"><input type="checkbox" id="sv-active" ${!ad || ad.active ? 'checked' : ''}> <span>Anúncio ativo (aparece para os membros)</span></label>
-        <p class="muted small" style="margin:0">Todos os membros do clã veem o anúncio com o seu nome. Não coloque telefone nem senha: quem tiver interesse avisa você pelo botão “Tenho interesse”.</p>
+        <p class="muted small" style="margin:0">🛡 A staff aprova o anúncio antes de ele aparecer para os membros.${ad0 && (ad0.status || 'approved') === 'approved' ? ' Edições também passam pela staff: até lá, os membros continuam vendo o texto aprovado.' : ''}
+          Todos os membros veem o anúncio com o seu nome. Não coloque telefone nem senha: quem tiver interesse avisa você pelo botão “Tenho interesse”.</p>
         <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">${ad ? 'Salvar' : 'Publicar'}</button></div>
       </form>`, (d) => {
       const desc = $('#sv-desc', d);
@@ -9390,7 +9465,30 @@
         if (o.title.length < 3) { toast('O título precisa ter pelo menos 3 caracteres', true); return; }
         if (o.description.length < 10) { toast('Escreva uma descrição com pelo menos 10 caracteres', true); return; }
         const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
-        try { await api.saveServiceAd(ad?.id || null, o); dlg.close(); await after(); }
+        // O que aconteceu: 'edit' (edição de aprovado em revisão), 'resent' (volta para a fila), '' (só ativo/pausado)
+        const same = ad && ['category', 'title', 'description'].every((k) => (ad[k] || '') === (o[k] || '')) && (ad.price || '') === o.price && (ad.contact || '') === o.contact;
+        const kind = !ad0 ? 'new' : (ad0.status || 'approved') === 'approved' ? (same ? '' : 'edit') : 'resent';
+        try { await api.saveServiceAd(ad0?.id || null, o); dlg.close(); await after(kind); }
+        catch (err) { fail(err); btn.disabled = false; }
+      });
+    });
+  }
+
+  // Staff recusa um anúncio (o motivo aparece para quem anunciou)
+  function openServiceReject(a, after) {
+    const edit = a.pending && (a.status || 'approved') === 'approved';
+    openDialog(`<form class="stack" id="svr-form">
+        <h2>${edit ? `Recusar a edição de ${esc(a.author_name)}` : `Recusar o anúncio de ${esc(a.author_name)}`}</h2>
+        <div class="card sv-mini"><b>${esc(edit ? a.pending.title : a.title)}</b><div class="small">${esc(edit ? a.pending.description : a.description)}</div></div>
+        <div class="field"><label for="svr-msg">Motivo <span class="muted small">(opcional, aparece para quem anunciou)</span></label>
+          <textarea id="svr-msg" rows="3" maxlength="300" placeholder="Ex.: explique melhor como funciona o serviço"></textarea></div>
+        <p class="muted small" style="margin:0">${edit ? 'O texto aprovado continua publicado. ' : ''}A pessoa pode editar e enviar de novo.</p>
+        <div class="row end"><button type="button" class="btn ghost" data-close>Voltar</button><button type="submit" class="btn danger">Recusar</button></div>
+      </form>`, (d) => {
+      $('#svr-form', d).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
+        try { await api.reviewServiceAd(a.id, false, $('#svr-msg', d).value.trim()); dlg.close(); await after(); }
         catch (err) { fail(err); btn.disabled = false; }
       });
     });
@@ -10774,6 +10872,12 @@
     pilotageInbox().forEach((r) => {
       mine.push({ icon: '✈️', text: `<b>${esc(r.account_name)}</b> pediu seus serviços de pilotagem`, sub: r.message ? `“${esc(r.message)}”` : 'Aceite ou recuse na Pilotagem', href: '#/pilotagem' });
     });
+    // Services: resultado da revisão dos meus anúncios (últimos 2 dias)
+    (state.services?.ads || []).filter((a) => a.mine && a.reviewed_at && Date.now() - Date.parse(a.reviewed_at) < 2 * 86400000).forEach((a) => {
+      if (a.status === 'rejected') mine.push({ icon: '✖', text: `Seu anúncio <b>${esc(a.title)}</b> foi recusado`, sub: a.review_note ? `“${esc(a.review_note)}”` : 'Edite e envie de novo em Services', href: `#/services/${a.id}` });
+      else if (a.edit_note && !a.pending) mine.push({ icon: '✖', text: `A edição do anúncio <b>${esc(a.title)}</b> foi recusada`, sub: `“${esc(a.edit_note)}”`, href: `#/services/${a.id}` });
+      else if (a.status === 'approved' && !a.pending) mine.push({ icon: '✔', text: `Seu anúncio <b>${esc(a.title)}</b> foi aprovado`, sub: 'Já aparece para os membros em Services', href: `#/services/${a.id}` });
+    });
     // Services: novos interessados nos meus anúncios
     {
       const fresh = (state.services?.interests || []).filter((i) => !i.seen_at);
@@ -10853,6 +10957,11 @@
           lead.push({ icon: r.status === 'approved' ? '👍' : '👎', text: `Sua solicitação foi <b>${{ approved: 'aprovada', rejected: 'recusada', failed: 'não aplicada' }[r.status] || esc(r.status)}</b>`, sub: esc(r.summary || ''), href: '#/solicitacoes' });
         });
       }
+    }
+    // Services: anúncios aguardando a aprovação da staff
+    if (state.services?.reviewer) {
+      const n = state.services.ads.filter((a) => (a.status === 'pending' || a.pending) && (!a.mine || isLeader())).length;
+      if (n) lead.push({ icon: '🛒', text: `${plural(n, 'anúncio', 'anúncios')} de Services aguardando aprovação`, href: '#/services' });
     }
     raffleBell(mine, lead);
     return { mine, lead };

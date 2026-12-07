@@ -1956,3 +1956,13 @@ fieldset.invalid { border-color: #ef4444; }
 .pw-period { font-weight: 600; margin: 6px 0 2px; }
 .pw-dates { gap: 12px; flex-wrap: wrap; }
 .pw-dates .field { flex: 1 1 140px; margin: 0; }
+
+/* ---------- Services: aprovação da staff ---------- */
+.sv-review { border-color: rgba(220, 170, 82, .5); }
+.sv-st { margin: 2px 0 0; }
+.sv-pend { padding: 8px 10px; border: 1px dashed rgba(220, 170, 82, .5); border-radius: 8px; display: flex; flex-direction: column; gap: 2px; }
+.sv-diff { display: flex; flex-direction: column; gap: 8px; }
+.sv-diff-row { display: grid; gap: 2px; }
+.sv-diff-row s { color: var(--muted); }
+.sv-cat { white-space: nowrap; }
+.sv-ad-top { flex-wrap: wrap; row-gap: 4px; }
