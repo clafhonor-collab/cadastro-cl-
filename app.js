@@ -399,6 +399,12 @@
       // Staff: transforma um membro em membro piloto (ou de volta em jogador)
       async setMemberKind(userId, pilotOnly, note) { ok(await sb.rpc('set_member_kind', { p_user: userId, p_pilot_only: !!pilotOnly, p_note: note || null })); },
       async pilotageBoard() { return ok(await sb.rpc('pilotage_board')) || { offers: [], requests: [] }; },
+      // Services (supabase/servicos.sql)
+      async servicesBoard() { return ok(await sb.rpc('services_board')) || { ads: [], interests: [] }; },
+      async saveServiceAd(id, o) { return ok(await sb.rpc('save_service_ad', { p_id: id || null, p: o })); },
+      async deleteServiceAd(id) { ok(await sb.rpc('delete_service_ad', { p_id: id })); },
+      async serviceInterest(adId, message, on = true) { ok(await sb.rpc('service_interest', { p_ad: adId, p_message: message || null, p_on: !!on })); },
+      async markServiceInterestsSeen() { ok(await sb.rpc('mark_service_interests_seen')); },
       async savePilotOffer(about, active) { ok(await sb.rpc('save_pilot_offer', { p_about: about, p_active: !!active })); },
       async deletePilotOffer(pilotId) { ok(await sb.rpc('delete_pilot_offer', { p_pilot: pilotId })); },
       async reviewPilotOffer(pilotId, approve, note) { ok(await sb.rpc('review_pilot_offer', { p_pilot: pilotId, p_approve: !!approve, p_note: note || null })); },
@@ -715,6 +721,15 @@
       { pilot_id: 'pl1', about: 'Piloto Guerras e Ritos à noite (20h–23h). Já piloto a conta do Granito.', active: true, created_at: day(-10, 20), updated_at: day(-10, 20), status: 'approved', reviewed_by: 'u1', reviewed_at: day(-10, 21), review_note: null },
       { pilot_id: 'u5', about: 'Posso pilotar nos fins de semana, de tarde.', active: true, created_at: day(-6, 15), updated_at: day(0, 8), status: 'pending', reviewed_by: null, reviewed_at: null, review_note: null },
       { pilot_id: 'u0', about: 'Piloto em Portões e Guerras quando você precisar viajar.', active: true, created_at: day(-3, 21), updated_at: day(-3, 21), status: 'approved', reviewed_by: 'u1', reviewed_at: day(-3, 22), review_note: null },
+    ];
+    // Services: anúncios de exemplo
+    db.serviceAds = [
+      { id: 901, author_id: 'u3', category: 'farm_dg', title: 'Farm de DG no Inferno 4', description: 'Faço suas DGs diárias e as runas lendárias à noite. Rápido e com cuidado com a sua conta.', price: '300 platina por noite', contact: 'Chama no Discord: sombra#1234', active: true, created_at: day(-4, 20), updated_at: day(-4, 20) },
+      { id: 902, author_id: 'u5', category: 'assessoria', title: 'Assessoria de build e gemas', description: 'Analiso a sua conta e monto um plano de gemas, set e paragon para subir de Ressonância gastando pouco.', price: 'A combinar', contact: 'No jogo ou no Discord do clã', active: true, created_at: day(-2, 18), updated_at: day(-1, 9) },
+      { id: 903, author_id: 'u0', category: 'farm_bestiario', title: 'Completo o seu Bestiário', description: 'Farm das páginas do Bestiário nas zonas que faltam para você. Entrego o relatório do que foi feito.', price: null, contact: null, active: true, created_at: day(-6, 21), updated_at: day(-6, 21) },
+    ];
+    db.serviceInterests = [
+      { id: 951, ad_id: 903, user_id: 'u4', message: 'Me faltam as páginas de Bilefen. Quanto fica?', created_at: day(0, 7), seen_at: null },
     ];
     // Registro dos anúncios (igual à tabela pilot_offer_log do banco)
     db.offerLog = [
@@ -1482,6 +1497,60 @@
           if (!was) pilotOnlyCleanupDemo(userId);
         } else t.pilot_only = false;
         if (!!pilotOnly !== was) db.history.push({ id: db.history.length + 1, user_id: userId, changed_by: state.user.id, changed_at: new Date().toISOString(), changes: { pilot_only: [was, !!pilotOnly] } });
+      },
+      async servicesBoard() {
+        if (!isMember()) throw new Error('Só membros do clã veem os serviços');
+        const me = state.user.id;
+        const activeAuthor = (id) => ACTIVE_ROLES.includes(profile(id)?.role);
+        const ads = db.serviceAds.filter((a) => activeAuthor(a.author_id) && (a.active || a.author_id === me))
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+          .map((a) => ({ ...a, author_name: displayName(profile(a.author_id)), mine: a.author_id === me,
+            interested: db.serviceInterests.some((i) => i.ad_id === a.id && i.user_id === me),
+            interest_count: a.author_id === me ? db.serviceInterests.filter((i) => i.ad_id === a.id).length : null }));
+        const mineIds = new Set(db.serviceAds.filter((a) => a.author_id === me).map((a) => a.id));
+        const interests = db.serviceInterests.filter((i) => mineIds.has(i.ad_id)).sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .map((i) => ({ ...i, user_name: displayName(profile(i.user_id)) }));
+        return { ads, interests };
+      },
+      async saveServiceAd(id, o) {
+        if (!isMember()) throw new Error('Só membros do clã publicam serviços');
+        const me = state.user.id;
+        const f = { category: o.category, title: String(o.title || '').trim(), description: String(o.description || '').trim(),
+          price: String(o.price || '').trim() || null, contact: String(o.contact || '').trim() || null, active: o.active !== false };
+        if (!['assessoria', 'platina', 'farm_dg', 'farm_bestiario', 'outros'].includes(f.category)) throw new Error('Escolha a categoria do serviço');
+        if (f.title.length < 3 || f.title.length > 80) throw new Error('O título precisa ter de 3 a 80 caracteres');
+        if (f.description.length < 10 || f.description.length > 600) throw new Error('A descrição precisa ter de 10 a 600 caracteres');
+        const now = new Date().toISOString();
+        if (!id) {
+          if (db.serviceAds.filter((a) => a.author_id === me).length >= 5) throw new Error('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.');
+          const nid = db.nextId++;
+          db.serviceAds.push({ id: nid, author_id: me, ...f, created_at: now, updated_at: now });
+          return nid;
+        }
+        const a = db.serviceAds.find((x) => x.id === id && x.author_id === me);
+        if (!a) throw new Error('Anúncio não encontrado ou não é seu');
+        Object.assign(a, f, { updated_at: now });
+        return id;
+      },
+      async deleteServiceAd(id) {
+        const a = db.serviceAds.find((x) => x.id === id);
+        if (!a) return;
+        if (a.author_id !== state.user.id && !isOfficer()) throw new Error('Só quem publicou ou a liderança podem excluir este anúncio');
+        db.serviceAds = db.serviceAds.filter((x) => x.id !== id);
+        db.serviceInterests = db.serviceInterests.filter((i) => i.ad_id !== id);
+      },
+      async serviceInterest(adId, message, on = true) {
+        const me = state.user.id;
+        if (!on) { db.serviceInterests = db.serviceInterests.filter((i) => !(i.ad_id === adId && i.user_id === me)); return; }
+        const a = db.serviceAds.find((x) => x.id === adId);
+        if (!a || !a.active) throw new Error('Este anúncio não está disponível');
+        if (a.author_id === me) throw new Error('Este anúncio é seu');
+        db.serviceInterests = db.serviceInterests.filter((i) => !(i.ad_id === adId && i.user_id === me));
+        db.serviceInterests.push({ id: db.nextId++, ad_id: adId, user_id: me, message: String(message || '').trim().slice(0, 300) || null, created_at: new Date().toISOString(), seen_at: null });
+      },
+      async markServiceInterestsSeen() {
+        const mine = new Set(db.serviceAds.filter((a) => a.author_id === state.user.id).map((a) => a.id));
+        db.serviceInterests.forEach((i) => { if (mine.has(i.ad_id) && !i.seen_at) i.seen_at = new Date().toISOString(); });
       },
       async pilotageBoard() {
         if (!isMember()) return null;
@@ -2732,13 +2801,13 @@
       if (RAFFLE_ON) links.push(['#/sorteio', 'Sorteio', 'raffle', '🎟️']);
       if (isOfficer()) links.push(['#/membros', 'Membros', 'members', '👥']);
       if (can('freq_view')) links.push(['#/frequencia', 'Frequência', 'freq', '📊']);
-      links.push(['#/perfil', 'Meu perfil', 'profile', '👤'], ['#/utils', 'Utils', 'utils', '🧰']);
+      links.push(['#/perfil', 'Meu perfil', 'profile', '👤'], ['#/services', 'Services', 'services', '🛒'], ['#/utils', 'Utils', 'utils', '🧰']);
       if (!isLeader() && isOfficer()) links.push(['#/solicitacoes', 'Solicitações', 'requests', '📝']);
       // Os contadores ficam no sininho (ao lado da foto), não no menu.
       // No celular o menu vira um painel lateral (☰); o cabeçalho do painel só aparece lá.
       nav.innerHTML = `<div class="nav-head"><span>Menu</span><button type="button" class="nav-close" aria-label="Fechar menu">✕</button></div>
         ${links.map(([href, label, key, ic]) => {
-          const on = currentKey === key || (key === 'utils' && currentKey === 'pilotage');
+          const on = currentKey === key || (key === 'services' && currentKey === 'pilotage');
           return `<a href="${href}" class="${on ? 'active' : ''}"${on ? ' aria-current="page"' : ''}><span class="nav-ic" aria-hidden="true">${ic}</span>${label}</a>`;
         }).join('')}`;
       // No celular, os atalhos 📊 e ⚙️ do topo ficam dentro do menu
@@ -9064,11 +9133,6 @@
     main.innerHTML = `
       <div class="page-head"><h1>Utils</h1><span class="muted">Links úteis para o clã</span></div>
       <div class="util-grid">
-        <a class="card util-card util-internal" href="#/pilotagem">
-          <span class="util-icon" aria-hidden="true">✈️</span>
-          <span class="util-body"><b>Pilotagem</b><span class="muted small">Pilotos do clã: ofereça seus serviços ou peça alguém para pilotar a sua conta</span>
-            <span class="util-host">${pilotageInbox().length ? `${plural(pilotageInbox().length, 'pedido', 'pedidos')} para você · ` : ''}${offersToReview().length ? `${plural(offersToReview().length, 'anúncio aguardando', 'anúncios aguardando')} aprovação · ` : ''}Abrir →</span></span>
-        </a>
         ${UTIL_LINKS.map((l) => `<a class="card util-card" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">
           <span class="util-icon" aria-hidden="true">${l.icon}</span>
           <span class="util-body"><b>${esc(l.title)}</b><span class="muted small">${esc(l.desc)}</span>
@@ -9078,7 +9142,190 @@
       <p class="muted small">Os links externos abrem em uma nova aba.</p>`;
   }
 
-  // ---------- Pilotagem (Utils) ----------
+  // ---------- Services: serviços oferecidos pelos membros ----------
+  // A Pilotagem tem módulo próprio (pedido → piloto aceita → passa a pilotar a conta); as outras categorias são anúncios.
+  const SERVICE_CATS = [
+    { key: 'assessoria', label: 'Assessoria de conta', icon: '🧭' },
+    { key: 'platina', label: 'Venda de platina', icon: '💠' },
+    { key: 'farm_dg', label: 'Farm de DG', icon: '⚔️' },
+    { key: 'farm_bestiario', label: 'Farm Bestiário', icon: '📖' },
+    { key: 'outros', label: 'Outros', icon: '🧰' },
+  ];
+  const SERVICE_CAT = Object.fromEntries(SERVICE_CATS.map((c) => [c.key, c]));
+  const SV = { cat: 'all', q: '' };
+  async function loadServices() {
+    try { state.services = await api.servicesBoard(); } catch (e) { state.services = null; } // null = SQL ainda não rodado
+  }
+  const serviceUrl = (id) => `${location.origin}${location.pathname}#/services/${id}`;
+
+  async function viewServices(focusId = null) {
+    loading();
+    await Promise.all([loadServices(), loadPilotage()]);
+    const board = state.services;
+    const pilots = (state.pilotage?.offers || []).filter((o) => (o.status || 'approved') === 'approved' && o.active).length;
+    const pgInbox = pilotageInbox().length;
+    const pgReview = offersToReview().length;
+    const head = `<div class="page-head"><h1>🛒 Services</h1><span class="muted">Serviços oferecidos pelos membros do clã</span>
+        <span class="spacer"></span>${board ? '<button class="btn primary" id="sv-new">+ Publicar anúncio</button>' : ''}</div>`;
+    const pilotCard = `<a class="card sv-pilot" href="#/pilotagem">
+        <span class="sv-pilot-ic" aria-hidden="true">✈️</span>
+        <span class="sv-pilot-body"><b>Pilotagem</b><span class="muted small">Pilotos do clã jogam na sua conta quando você precisa (com o seu pedido e o aceite do piloto)</span>
+          <span class="sv-pilot-meta">${plural(pilots, 'piloto disponível', 'pilotos disponíveis')}${pgInbox ? ` · <b class="c-gold">${plural(pgInbox, 'pedido', 'pedidos')} para você</b>` : ''}${pgReview ? ` · <b class="c-gold">${plural(pgReview, 'anúncio aguardando', 'anúncios aguardando')} aprovação</b>` : ''}</span></span>
+        <span class="sv-pilot-go" aria-hidden="true">Abrir →</span></a>`;
+    if (!board) {
+      main.innerHTML = `${head}${pilotCard}<div class="card empty">Os anúncios de serviços ainda não estão ativados. Peça ao líder para rodar o arquivo <b>supabase/servicos.sql</b> no Supabase.</div>`;
+      return;
+    }
+    const fmtD = (iso) => new Date(iso).toLocaleDateString('pt-BR');
+    const mineAds = board.ads.filter((a) => a.mine);
+    const others = board.ads.filter((a) => !a.mine && a.active);
+    const interestsOf = (id) => board.interests.filter((i) => i.ad_id === id);
+    const count = (k) => others.filter((a) => a.category === k).length;
+    const catTag = (k) => `<span class="sv-cat sv-cat-${esc(k)}">${SERVICE_CAT[k]?.icon || '🧰'} ${esc(SERVICE_CAT[k]?.label || 'Outros')}</span>`;
+    const meta = (a) => (a.price || a.contact ? `<div class="sv-meta">${a.price ? `<span title="Preço">💰 ${esc(a.price)}</span>` : ''}${a.contact ? `<span title="Contato">💬 ${esc(a.contact)}</span>` : ''}</div>` : '');
+    const adCard = (a) => `<article class="card sv-ad${a.active ? '' : ' paused'}" data-ad="${a.id}">
+        <div class="sv-ad-top">${catTag(a.category)}${a.active ? '' : ' <span class="badge">Pausado</span>'}<span class="spacer"></span><span class="muted small">${fmtD(a.updated_at)}</span></div>
+        <h3 class="sv-title">${esc(a.title)}</h3>
+        <div class="sv-by muted small">por <b>${esc(a.author_name)}</b>${a.mine ? ' (você)' : ''}</div>
+        <p class="sv-desc">${esc(a.description)}</p>
+        ${meta(a)}
+        <div class="row sv-actions">${a.mine ? `
+            <button class="btn small" data-sv-edit="${a.id}">✎ Editar</button>
+            <button class="btn small" data-sv-toggle="${a.id}">${a.active ? '⏸ Pausar' : '▶ Ativar'}</button>
+            <button class="btn small" data-sv-link="${a.id}">🔗 Copiar link</button>
+            <span class="spacer"></span><button class="btn small ghost danger" data-sv-del="${a.id}">Excluir</button>`
+          : `${a.interested ? `<span class="c-yes small">✔ Interesse enviado</span><button class="btn small ghost" data-sv-undo="${a.id}">Desistir</button>`
+            : `<button class="btn small primary" data-sv-want="${a.id}">🙋 Tenho interesse</button>`}
+            <span class="spacer"></span>${isOfficer() ? `<button class="btn small ghost danger" data-sv-del="${a.id}" title="Moderação: remover este anúncio">Remover</button>` : ''}`}</div>
+        ${a.mine ? (() => {
+          const list = interestsOf(a.id);
+          return `<details class="sv-int"${list.some((i) => !i.seen_at) ? ' open' : ''}><summary>🙋 Interessados (${list.length})${list.some((i) => !i.seen_at) ? ' <span class="badge">novo</span>' : ''}</summary>
+            ${list.length ? `<ul class="plain-list">${list.map((i) => `<li><b>${esc(i.user_name)}</b> <span class="muted small">· ${fmtD(i.created_at)}</span>${i.seen_at ? '' : ' <span class="badge">novo</span>'}
+              ${i.message ? `<div class="small">“${esc(i.message)}”</div>` : ''}</li>`).join('')}</ul>
+              <p class="muted small" style="margin:4px 0 0">Combine com a pessoa no jogo ou no Discord do clã.</p>` : '<p class="muted small" style="margin:4px 0 0">Ninguém ainda.</p>'}</details>`;
+        })() : ''}
+      </article>`;
+    const q = norm(SV.q);
+    const shown = others.filter((a) => (SV.cat === 'all' || a.category === SV.cat)
+      && (!q || norm(`${a.title} ${a.description} ${a.author_name} ${a.price || ''}`).includes(q)));
+
+    main.innerHTML = `${head}
+      ${pilotCard}
+      ${mineAds.length ? `<h2 class="sv-h">Seus anúncios (${mineAds.length} de 5)</h2><div class="sv-grid">${mineAds.map(adCard).join('')}</div>` : ''}
+      <h2 class="sv-h">Anúncios dos membros</h2>
+      <div class="sv-filters">
+        <div class="sv-chips" role="group" aria-label="Categoria">
+          <button type="button" class="sv-chip${SV.cat === 'all' ? ' on' : ''}" data-sv-cat="all">Todos <span>${others.length}</span></button>
+          <a class="sv-chip" href="#/pilotagem">✈️ Pilotagem <span>${pilots}</span></a>
+          ${SERVICE_CATS.map((c) => `<button type="button" class="sv-chip${SV.cat === c.key ? ' on' : ''}" data-sv-cat="${c.key}">${c.icon} ${esc(c.label)} <span>${count(c.key)}</span></button>`).join('')}
+        </div>
+        <input type="search" id="sv-q" class="search" placeholder="Buscar serviço ou membro…" value="${esc(SV.q)}" autocomplete="off">
+      </div>
+      <div id="sv-list">${shown.length ? `<div class="sv-grid">${shown.map(adCard).join('')}</div>`
+        : `<div class="card empty">${others.length ? 'Nenhum anúncio com esse filtro.' : 'Nenhum anúncio ainda. Que tal publicar o primeiro?'}</div>`}</div>
+      <p class="muted small">Os anúncios são combinados entre os membros. Antes de passar a sua conta ou fazer um pagamento, combine tudo direitinho com a pessoa.</p>`;
+
+    const refresh = async (msg) => { if (msg) toast(msg); await viewServices(); renderBell(); };
+    $('#sv-new').addEventListener('click', () => {
+      if (mineAds.length >= 5) { toast('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.', true); return; }
+      openServiceForm(null, () => refresh('Anúncio publicado'));
+    });
+    main.querySelectorAll('[data-sv-cat]').forEach((b) => b.addEventListener('click', () => { SV.cat = b.dataset.svCat; viewServices(); }));
+    const qInput = $('#sv-q');
+    qInput.addEventListener('input', () => {
+      SV.q = qInput.value;
+      const qq = norm(SV.q);
+      main.querySelectorAll('#sv-list .sv-ad').forEach((el) => {
+        const a = others.find((x) => x.id === Number(el.dataset.ad));
+        el.hidden = !!qq && !norm(`${a.title} ${a.description} ${a.author_name} ${a.price || ''}`).includes(qq);
+      });
+    });
+    const byId = (id) => board.ads.find((a) => a.id === Number(id));
+    main.querySelectorAll('[data-sv-edit]').forEach((b) => b.addEventListener('click', () => openServiceForm(byId(b.dataset.svEdit), () => refresh('Anúncio atualizado'))));
+    main.querySelectorAll('[data-sv-toggle]').forEach((b) => b.addEventListener('click', async () => {
+      const a = byId(b.dataset.svToggle);
+      try { await api.saveServiceAd(a.id, { ...a, active: !a.active }); await refresh(a.active ? 'Anúncio pausado: ele some para os membros' : 'Anúncio ativo de novo'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-sv-link]').forEach((b) => b.addEventListener('click', () => copy(serviceUrl(b.dataset.svLink), 'Link do anúncio copiado')));
+    main.querySelectorAll('[data-sv-del]').forEach((b) => b.addEventListener('click', async () => {
+      const a = byId(b.dataset.svDel);
+      const msg = a.mine ? `Excluir o anúncio “${a.title}”? Os interessados também somem.` : `Remover o anúncio “${a.title}” de ${a.author_name}? (moderação da liderança)`;
+      if (!(await confirmDialog(msg, a.mine ? 'Excluir' : 'Remover'))) return;
+      try { await api.deleteServiceAd(a.id); await refresh(a.mine ? 'Anúncio excluído' : 'Anúncio removido'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-sv-want]').forEach((b) => b.addEventListener('click', () => openServiceInterest(byId(b.dataset.svWant), () => refresh('Interesse enviado: a pessoa recebe o aviso no sininho'))));
+    main.querySelectorAll('[data-sv-undo]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api.serviceInterest(Number(b.dataset.svUndo), null, false); await refresh('Interesse retirado'); } catch (e) { fail(e); }
+    }));
+    // Link de um anúncio: rola até ele e destaca
+    if (focusId) {
+      const card = main.querySelector(`.sv-ad[data-ad="${focusId}"]`);
+      if (card) { card.classList.add('focus'); card.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      else toast('Este anúncio não está disponível no momento (pode ter sido pausado ou excluído).', true);
+    }
+    // Quem anunciou viu os interessados: o aviso some do sininho (o "novo" continua nesta visita)
+    if (board.interests.some((i) => !i.seen_at)) {
+      try { await api.markServiceInterestsSeen(); board.interests.forEach((i) => { i.seen_at ||= new Date().toISOString(); }); renderBell(); } catch (e) { console.warn('services', e); }
+    }
+    markScrollHints(main);
+  }
+
+  function openServiceForm(ad, after) {
+    openDialog(`<form class="stack" id="sv-form" novalidate>
+        <h2>${ad ? 'Editar anúncio' : 'Publicar anúncio'}</h2>
+        <div class="field"><label for="sv-cat">Categoria</label>
+          <select id="sv-cat" required><option value="">Escolha…</option>
+            ${SERVICE_CATS.map((c) => `<option value="${c.key}" ${ad?.category === c.key ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
+          <span class="muted small">Pilotagem tem um módulo próprio: <a href="#/pilotagem">abrir a Pilotagem</a>.</span></div>
+        <div class="field"><label for="sv-title">Título</label>
+          <input id="sv-title" maxlength="80" required value="${esc(ad?.title || '')}" placeholder="Ex.: Farm de DG no Inferno 4"></div>
+        <div class="field"><label for="sv-desc">Descrição</label>
+          <textarea id="sv-desc" rows="4" maxlength="600" required placeholder="O que você faz, quando pode e como funciona.">${esc(ad?.description || '')}</textarea>
+          <span class="muted small" id="sv-desc-n"></span></div>
+        <div class="field"><label for="sv-price">Preço <span class="muted small">(opcional)</span></label>
+          <input id="sv-price" maxlength="60" value="${esc(ad?.price || '')}" placeholder="Ex.: 300 platina, a combinar"></div>
+        <div class="field"><label for="sv-contact">Como falar com você <span class="muted small">(opcional)</span></label>
+          <input id="sv-contact" maxlength="100" value="${esc(ad?.contact || '')}" placeholder="Ex.: Discord fulano, ou me chama no jogo"></div>
+        <label class="check-line"><input type="checkbox" id="sv-active" ${!ad || ad.active ? 'checked' : ''}> <span>Anúncio ativo (aparece para os membros)</span></label>
+        <p class="muted small" style="margin:0">Todos os membros do clã veem o anúncio com o seu nome. Não coloque telefone nem senha: quem tiver interesse avisa você pelo botão “Tenho interesse”.</p>
+        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">${ad ? 'Salvar' : 'Publicar'}</button></div>
+      </form>`, (d) => {
+      const desc = $('#sv-desc', d);
+      const upd = () => { $('#sv-desc-n', d).textContent = `${desc.value.trim().length} de 600 caracteres (mínimo 10)`; };
+      desc.addEventListener('input', upd); upd();
+      $('#sv-form', d).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!validateForm(e.target)) return;
+        const o = { category: $('#sv-cat', d).value, title: $('#sv-title', d).value.trim(), description: desc.value.trim(),
+          price: $('#sv-price', d).value.trim(), contact: $('#sv-contact', d).value.trim(), active: $('#sv-active', d).checked };
+        if (o.title.length < 3) { toast('O título precisa ter pelo menos 3 caracteres', true); return; }
+        if (o.description.length < 10) { toast('Escreva uma descrição com pelo menos 10 caracteres', true); return; }
+        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
+        try { await api.saveServiceAd(ad?.id || null, o); dlg.close(); await after(); }
+        catch (err) { fail(err); btn.disabled = false; }
+      });
+    });
+  }
+
+  function openServiceInterest(ad, after) {
+    openDialog(`<form class="stack" id="svi-form">
+        <h2>🙋 Tenho interesse</h2>
+        <div class="card sv-mini"><b>${esc(ad.title)}</b><div class="muted small">por ${esc(ad.author_name)}${ad.price ? ` · 💰 ${esc(ad.price)}` : ''}</div></div>
+        <div class="field"><label for="svi-msg">Mensagem <span class="muted small">(opcional)</span></label>
+          <textarea id="svi-msg" rows="3" maxlength="300" placeholder="Ex.: preciso para o fim de semana, quanto fica?"></textarea></div>
+        <p class="muted small" style="margin:0">${esc(ad.author_name)} recebe o aviso no sininho com o seu nome e a mensagem.${ad.contact ? ` Contato informado no anúncio: <b>${esc(ad.contact)}</b>.` : ''}</p>
+        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">Enviar interesse</button></div>
+      </form>`, (d) => {
+      $('#svi-form', d).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
+        try { await api.serviceInterest(ad.id, $('#svi-msg', d).value.trim(), true); dlg.close(); await after(); }
+        catch (err) { fail(err); btn.disabled = false; }
+      });
+    });
+  }
+
+  // ---------- Pilotagem (dentro de Services) ----------
   // Pilotos anunciam seus serviços; os membros pedem a pilotagem da própria conta;
   // o piloto recebe o aviso no sininho e aceita (passa a pilotar a conta) ou recusa.
   const PILOTAGE_MAX_OPEN = 3;
@@ -9122,7 +9369,7 @@
       if (!a) return '';
       return `<div class="small pg-approved" title="Só a liderança vê">🛡 ${a.action === 'edit_approved' ? 'Edição aprovada' : 'Aprovado'} ${a.actor_name ? `por <b>${esc(a.actor_name)}</b>${ROLE_LABEL[a.actor_role] ? ` (${esc(ROLE_LABEL[a.actor_role])})` : ''} ` : ''}em ${esc(fmtShortDate(a.at))}</div>`;
     };
-    const head = `${backRow('#/utils', 'Utils')}
+    const head = `${backRow('#/services', 'Services')}
       <div class="page-head"><h1>✈️ Pilotagem</h1><span class="muted">Pilotos do clã que podem jogar na sua conta</span></div>`;
     if (!board) {
       main.innerHTML = `${head}<div class="card empty">A Pilotagem ainda não está ativada. Peça ao líder para rodar o arquivo <b>supabase/pilotagem.sql</b> no Supabase.</div>`;
@@ -10226,7 +10473,7 @@
       can('attendance') ? api.events(true).catch(() => []) : [],
     ]);
     state.bellUp = up || []; state.bellPast = past || [];
-    await Promise.all([loadPilotage(), loadNotices(), loadTeamExits(), loadCodenames(),
+    await Promise.all([loadPilotage(), loadServices(), loadNotices(), loadTeamExits(), loadCodenames(),
       isLeader() ? api.rivalCacheInfo().then((r) => { state.rivalSync = r; }).catch(() => { state.rivalSync = undefined; }) : null]);
     state.bellReady = true; // a partir daqui o histórico do sininho pode comparar as pendências
   }
@@ -10276,6 +10523,13 @@
     pilotageInbox().forEach((r) => {
       mine.push({ icon: '✈️', text: `<b>${esc(r.account_name)}</b> pediu seus serviços de pilotagem`, sub: r.message ? `“${esc(r.message)}”` : 'Aceite ou recuse na Pilotagem', href: '#/pilotagem' });
     });
+    // Services: novos interessados nos meus anúncios
+    {
+      const fresh = (state.services?.interests || []).filter((i) => !i.seen_at);
+      const titleOf = (id) => (state.services?.ads || []).find((a) => a.id === id)?.title || 'seu anúncio';
+      if (fresh.length === 1) mine.push({ icon: '🙋', text: `<b>${esc(fresh[0].user_name)}</b> tem interesse em <b>${esc(titleOf(fresh[0].ad_id))}</b>`, sub: fresh[0].message ? `“${esc(fresh[0].message)}”` : 'Veja em Services', href: `#/services/${fresh[0].ad_id}` });
+      else if (fresh.length > 1) mine.push({ icon: '🙋', text: `${fresh.length} novos interessados nos seus anúncios`, sub: esc([...new Set(fresh.map((i) => i.user_name))].slice(0, 3).join(', ')), href: '#/services' });
+    }
     if (hasUnreadNews()) mine.push({ icon: '📰', text: 'Edição nova do <b>Malah News</b>', href: '#/news' });
     (state.notices || []).forEach((n) => {
       mine.push({ icon: '⚠️', text: `<b>${esc(noticeTitle(n))}</b>`, sub: 'Entre em contato com a staff', href: '#/perfil' });
@@ -10435,20 +10689,21 @@
     const rc = RECRUIT_ON ? h.match(/^\/recrutamento\/(\d+)$/) : null;
     const tk = TICKETS_ON ? h.match(/^\/ticket\/(\d+)$/) : null;
     const pg = h.match(/^\/pilotagem\/([\w%-]+)$/); // link de um anúncio de pilotagem
+    const sv = h.match(/^\/services(?:\/(\d+))?$/); // aba Services (ou o link de um anúncio)
     const ms = h.match(/^\/minhas-configuracoes(?:\/([\w%-]+))?$/); // configurações da conta (minha ou pilotada)
-    const key = h === '/passados' ? 'past' : h === '/frequencia' ? 'freq' : h === '/news' ? 'news' : h === '/utils' ? 'utils' : h === '/estatisticas' ? 'panel' : h === '/rivais' ? 'rivals' : h === '/pilotagem' || pg ? 'pilotage'
+    const key = sv ? 'services' : h === '/passados' ? 'past' : h === '/frequencia' ? 'freq' : h === '/news' ? 'news' : h === '/utils' ? 'utils' : h === '/estatisticas' ? 'panel' : h === '/rivais' ? 'rivals' : h === '/pilotagem' || pg ? 'pilotage'
       : h === '/config' ? 'config' : h === '/solicitacoes' ? 'requests'
       : RECRUIT_ON && h === '/recrutamentos' ? 'recruits' : rc ? 'recruits'
       : RAFFLE_ON && h === '/sorteio' ? 'raffle'
       : TICKETS_ON && h === '/tickets' ? 'tickets' : TICKETS_ON && h === '/atendimento' ? 'support' : tk ? 'ticket'
       : ms ? 'settings' : h === '/perfil' ? 'profile' : h === '/membros' ? (isOfficer() ? 'members' : 'profile') : mp ? 'members'
       : tm ? 'teams' : ev ? 'event' : 'upcoming';
-    return { ev, tm, mp, rc, tk, pg, ms, key };
+    return { ev, tm, mp, rc, tk, pg, ms, sv, key };
   }
   const currentRouteKey = () => parseRoute().key;
 
   async function route() {
-    const { ev, tm, mp, rc, tk, pg, ms, key } = parseRoute();
+    const { ev, tm, mp, rc, tk, pg, ms, sv, key } = parseRoute();
     if (state.user && isOfficer()) await loadPerms();
     if (state.user && isMember()) await Promise.all([loadRecruits(), loadTickets(), loadRaffles(), loadBell(), loadLeaves(), loadBadges()]);
     bellOpen = false;
@@ -10462,6 +10717,7 @@
       if (key === 'past') await viewEvents(true);
       else if (key === 'news') await viewNews();
       else if (key === 'utils') viewUtils();
+      else if (key === 'services') await viewServices(sv && sv[1] ? Number(sv[1]) : null);
       else if (key === 'pilotage') await viewPilotage(pg ? decodeURIComponent(pg[1]) : null);
       else if (key === 'settings') await viewMySettings(ms[1] ? decodeURIComponent(ms[1]) : null);
       else if (key === 'raffle') await viewRaffle();
