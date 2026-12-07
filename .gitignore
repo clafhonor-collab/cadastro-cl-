@@ -15,3 +15,9 @@ Captura de tela*
 .env*
 *.pem
 *.key
+# Qualquer imagem solta na raiz da pasta (prints). As imagens do site ficam em img/ e vendor/.
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*.gif
