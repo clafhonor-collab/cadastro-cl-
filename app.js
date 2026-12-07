@@ -1547,6 +1547,7 @@
         const n = String(note || '').trim().slice(0, 300) || null; const now = new Date().toISOString();
         if (!id) {
           if (db.pilotWanted.some((w) => w.account_id === me && w.status === 'open' && (!w.ends_on || w.ends_on >= today))) throw new Error('Você já tem um anúncio aberto. Edite ou cancele o atual.');
+          if (this.adsTotalDemo(me) >= 5) throw new Error('Limite de 5 anúncios em Services por membro (somando serviços, anúncio de piloto e “Preciso de piloto”). Exclua um para publicar outro.');
           const nid = db.nextId++;
           db.pilotWanted.push({ id: nid, account_id: me, starts_on: starts, ends_on: ends, note: n, status: 'open', chosen_pilot: null, created_at: now, updated_at: now });
           return nid;
@@ -1592,6 +1593,12 @@
         const mine = new Set(db.pilotWanted.filter((w) => w.account_id === state.user.id).map((w) => w.id));
         db.pilotWantedOffers.forEach((o) => { if (mine.has(o.wanted_id) && !o.seen_at) o.seen_at = new Date().toISOString(); });
       },
+      // Quantos anúncios a pessoa tem em Services (todos os tipos) — igual a member_ads_total do banco
+      adsTotalDemo(uid) {
+        const t = localDay();
+        return db.serviceAds.filter((a) => a.author_id === uid).length + db.pilotOffers.filter((o) => o.pilot_id === uid).length
+          + db.pilotWanted.filter((w) => w.account_id === uid && w.status === 'open' && (!w.ends_on || w.ends_on >= t)).length;
+      },
       async servicesBoard() {
         if (!isMember()) throw new Error('Só membros do clã veem os serviços');
         const me = state.user.id;
@@ -1636,7 +1643,8 @@
         if (f.description.length < 10 || f.description.length > 600) throw new Error('A descrição precisa ter de 10 a 600 caracteres');
         const now = new Date().toISOString();
         if (!id) {
-          if (db.serviceAds.filter((a) => a.author_id === me).length >= 5) throw new Error('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.');
+          if (this.adsTotalDemo(me) >= 5) throw new Error('Limite de 5 anúncios em Services por membro (somando serviços, anúncio de piloto e “Preciso de piloto”). Exclua um para publicar outro.');
+          if (db.serviceAds.some((a) => a.author_id === me && (a.category === f.category || a.pending?.category === f.category))) throw new Error('Você já tem um anúncio nesta categoria. Edite o anúncio que já existe (1 anúncio por tipo).');
           const nid = db.nextId++;
           db.serviceAds.push({ id: nid, author_id: me, ...f, created_at: now, updated_at: now, status: 'pending', pending: null, review_note: null, edit_note: null, reviewed_by: null, reviewed_at: null });
           return nid;
@@ -1644,6 +1652,7 @@
         const a = db.serviceAds.find((x) => x.id === id && x.author_id === me);
         if (!a) throw new Error('Anúncio não encontrado ou não é seu');
         const content = { category: f.category, title: f.title, description: f.description, price: f.price, contact: f.contact };
+        if (db.serviceAds.some((x) => x.author_id === me && x.id !== id && (x.category === f.category || x.pending?.category === f.category))) throw new Error('Você já tem um anúncio nesta categoria. Edite o anúncio que já existe (1 anúncio por tipo).');
         if (a.status === 'approved') {
           const same = Object.keys(content).every((k) => (a[k] ?? null) === (content[k] ?? null));
           Object.assign(a, { pending: same ? null : content, edit_note: same ? a.edit_note : null, active: f.active });
@@ -1697,6 +1706,7 @@
         if (!text) throw new Error('Escreva como você pode ajudar (horários, eventos, etc.)');
         const now = new Date().toISOString();
         const o = db.pilotOffers.find((x) => x.pilot_id === p.id);
+        if (!o && this.adsTotalDemo(p.id) >= 5) throw new Error('Limite de 5 anúncios em Services por membro (somando serviços, anúncio de piloto e “Preciso de piloto”). Exclua um para publicar outro.');
         const review = { status: 'pending', reviewed_by: null, reviewed_at: null, review_note: null };
         if (!o) { db.pilotOffers.push({ pilot_id: p.id, about: text, active: !!active, created_at: now, updated_at: now, ...review, pending_about: null, edit_note: null }); offerLogDemo(p.id, 'submitted', text); }
         else if (o.status !== 'approved') {
@@ -9509,7 +9519,7 @@
       ${toReview.length ? `<h2 class="sv-h">🛡 Anúncios aguardando aprovação (${toReview.length})</h2>
         <p class="muted small" style="margin:-4px 0 8px">Só a staff vê. O anúncio (ou a edição) só aparece para os membros depois de aprovado.</p>
         <div class="sv-grid">${toReview.map(reviewCard).join('')}</div>` : ''}
-      ${mineAds.length || myWanted || myPilotOffer ? `<h2 class="sv-h">Seus anúncios${mineAds.length ? ` <span class="muted small">(${mineAds.length} de 5 serviços)</span>` : ''}</h2>
+      ${mineAds.length || myWanted || myPilotOffer ? `<h2 class="sv-h">Seus anúncios <span class="muted small">(${myAdsTotal()} de ${ADS_MAX} · 1 por tipo)</span></h2>
         <div class="sv-grid">${myWanted ? myWantedCard(myWanted) : ''}${myPilotOffer ? myPilotOfferCard(myPilotOffer) : ''}${mineAds.map(adCard).join('')}</div>` : ''}
       <h2 class="sv-h">Anúncios dos membros</h2>
       <div class="sv-filters">
@@ -9534,7 +9544,8 @@
       po_new: 'Anúncio de piloto enviado! Ele aparece depois que a staff aprovar.',
       po_edit: 'Edição enviada para a revisão da staff.',
       po_resent: 'Anúncio de piloto enviado para nova aprovação da staff',
-    }[kind] || 'Anúncio atualizado'), { full: mineAds.length >= 5, wanted: myWanted, pilotOffer: myPilotOffer }));
+    }[kind] || 'Anúncio atualizado'), { full: myAdsTotal() >= ADS_MAX, wanted: myWanted, pilotOffer: myPilotOffer,
+      usedCats: new Set(mineAds.flatMap((a) => [a.category, a.pending?.category]).filter(Boolean)) }));
     // Pilotagem dentro de Services
     main.querySelectorAll('[data-pg-ask]').forEach((b) => b.addEventListener('click', () => {
       const o = pgOffers.find((x) => x.pilot_id === b.dataset.pgAsk);
@@ -9577,7 +9588,7 @@
     main.querySelectorAll('[data-sv-edit]').forEach((b) => b.addEventListener('click', () => openServiceForm(byId(b.dataset.svEdit), (kind) => refresh({
       edit: 'Edição enviada para a revisão da staff. Até lá, os membros continuam vendo o texto aprovado.',
       resent: 'Anúncio enviado para nova aprovação da staff',
-    }[kind] || 'Anúncio atualizado'))));
+    }[kind] || 'Anúncio atualizado'), { usedCats: new Set(mineAds.filter((a) => a.id !== Number(b.dataset.svEdit)).flatMap((a) => [a.category, a.pending?.category]).filter(Boolean)) })));
     main.querySelectorAll('[data-sv-toggle]').forEach((b) => b.addEventListener('click', async () => {
       const a = byId(b.dataset.svToggle);
       try { await api.setServiceAdActive(a.id, !a.active); await refresh(a.active ? 'Anúncio pausado: ele some para os membros' : 'Anúncio ativo de novo'); } catch (e) { fail(e); }
@@ -9619,13 +9630,16 @@
         <div class="field"><label for="sv-cat">${isNew ? 'Tipo de anúncio' : 'Categoria'}</label>
           <select id="sv-cat" required><option value="">Escolha…</option>
             ${isNew ? `<optgroup label="Pilotagem">
-                ${canWant ? `<option value="pw" ${ctx.wanted ? 'disabled' : ''}>🆘 Preciso de piloto para a minha conta${ctx.wanted ? ' (você já tem um aberto)' : ''}</option>` : ''}
-                ${isPilot(me) ? `<option value="po">✈️ ${ctx.pilotOffer ? 'Editar meu anúncio de piloto' : 'Oferecer meus serviços de piloto'}</option>` : ''}
+                ${canWant ? `<option value="pw" ${ctx.wanted || ctx.full ? 'disabled' : ''}>🆘 Preciso de piloto para a minha conta${ctx.wanted ? ' · você já tem um aberto' : ''}</option>` : ''}
+                ${isPilot(me) ? `<option value="po" ${!ctx.pilotOffer && ctx.full ? 'disabled' : ''}>✈️ ${ctx.pilotOffer ? 'Editar meu anúncio de piloto' : 'Oferecer meus serviços de piloto'}</option>` : ''}
               </optgroup>
               <optgroup label="Serviços">` : ''}
-            ${SERVICE_CATS.map((c) => `<option value="${c.key}" ${ad?.category === c.key ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}
+            ${SERVICE_CATS.map((c) => {
+              const used = ctx.usedCats?.has(c.key);
+              return `<option value="${c.key}" ${ad?.category === c.key ? 'selected' : ''} ${used || (isNew && ctx.full) ? 'disabled' : ''}>${c.icon} ${esc(c.label)}${used ? ' · você já tem' : ''}</option>`;
+            }).join('')}
             ${isNew ? '</optgroup>' : ''}</select>
-          ${isNew && ctx.full ? '<span class="muted small c-no" id="sv-full">Você já tem 5 anúncios de serviço: exclua um para publicar outro. “Preciso de piloto” não entra nesse limite.</span>' : ''}</div>
+          <span class="muted small">${isNew && ctx.full ? `<span class="c-no">${esc(ADS_LIMIT_MSG)}</span>` : `Até ${ADS_MAX} anúncios por membro, somando todos os tipos, e 1 anúncio por tipo.`}</span></div>
         <div class="svf svf-svc">
           <div class="field"><label for="sv-title">Título</label>
             <input id="sv-title" maxlength="80" required value="${esc(ad?.title || '')}" placeholder="Ex.: Farm de DG no Inferno 4"></div>
@@ -9686,7 +9700,8 @@
           catch (err) { fail(err); btn.disabled = false; }
           return;
         }
-        if (isNew && ctx.full) { toast('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.', true); return; }
+        if (isNew && ctx.full) { toast(ADS_LIMIT_MSG, true); return; }
+        if (ctx.usedCats?.has(sel.value)) { toast('Você já tem um anúncio nesta categoria. Edite o anúncio que já existe (1 anúncio por tipo).', true); return; }
         const o = { category: sel.value, title: $('#sv-title', d).value.trim(), description: desc.value.trim(),
           price: $('#sv-price', d).value.trim(), contact: $('#sv-contact', d).value.trim(), active: $('#sv-active', d).checked };
         if (o.title.length < 3) { toast('O título precisa ter pelo menos 3 caracteres', true); return; }
@@ -9757,6 +9772,15 @@
   const pwPeriod = (w) => (w.ends_on ? `${pwDM(w.starts_on)} a ${pwDM(w.ends_on)} · ${plural(pwDays(w), 'dia', 'dias')}`
     : `a partir de ${pwDM(w.starts_on)} · sem data para terminar`);
   const pwLive = (w) => !w.ends_on || w.ends_on >= localDay();
+  // Limite de anúncios em Services: 5 por membro, somando serviços, anúncio de piloto e "Preciso de piloto"
+  const ADS_MAX = 5;
+  const ADS_LIMIT_MSG = 'Você já tem 5 anúncios em Services (somando serviços, anúncio de piloto e “Preciso de piloto”). Exclua um para publicar outro.';
+  const myAdsTotal = () => {
+    const me = state.user?.id;
+    return (state.services?.ads || []).filter((a) => a.mine).length
+      + ((state.pilotage?.offers || []).some((o) => o.pilot_id === me) ? 1 : 0)
+      + ((state.pilotWanted?.wanted || []).some((w) => w.mine && w.status === 'open' && pwLive(w)) ? 1 : 0);
+  };
   // Campos de data do "Preciso de piloto" (De / Até / Deixar em aberto), usados nos dois formulários
   function pwDateFields(px, w = null) {
     const today = localDay();
@@ -9930,7 +9954,7 @@
             : '<p class="muted small" style="margin:0">Ninguém se ofereceu ainda. Os pilotos do clã veem o seu anúncio aqui na Pilotagem e recebem o aviso no sininho.</p>'}
         </div>`
       : `<p class="muted small" style="margin:0 0 8px">Vai viajar ou ficar um tempo sem jogar? Anuncie o período e os pilotos do clã se oferecem. Você escolhe quem vai pilotar a sua conta. Não precisa ser piloto para anunciar.</p>
-         <button class="btn primary" id="pw-new">📣 Anunciar que preciso de piloto</button>`;
+         ${myAdsTotal() >= ADS_MAX ? `<p class="c-no small" style="margin:0">${esc(ADS_LIMIT_MSG)}</p>` : '<button class="btn primary" id="pw-new">📣 Anunciar que preciso de piloto</button>'}`;
     const pwFilledHtml = myFilled.map((w) => `<p class="c-yes small" style="margin:8px 0 0">✔ <b>${esc(w.chosen_pilot_name || 'O piloto')}</b> vai pilotar a sua conta de ${esc(pwPeriod(w))}.</p>`).join('');
     const pwCard = (w) => {
       const flying = approvedPilotIds(w.account_id).includes(myId);
@@ -9978,7 +10002,7 @@
               <button class="btn small" id="pg-qr">▣ Gerar QR Code</button>
               <button class="btn small" id="pg-link">🔗 Copiar link</button></div>` : ''}`
             : `<p class="muted small" style="margin:0 0 8px">Você é piloto. Cadastre seus serviços para que os membros possam pedir a pilotagem da conta deles.</p>
-              <button class="btn small primary" id="pg-edit">+ Cadastrar meus serviços</button>`}
+              ${myAdsTotal() >= ADS_MAX ? `<p class="c-no small" style="margin:0">${esc(ADS_LIMIT_MSG)}</p>` : '<button class="btn small primary" id="pg-edit">+ Cadastrar meus serviços</button>'}`}
       </div>
       <h2>Pilotos disponíveis (${offers.filter((o) => o.active).length})</h2>
       ${offers.length ? `<div class="pg-grid">${offers.map(offerCard).join('')}</div>` : '<div class="card empty">Nenhum piloto cadastrado ainda.</div>'}
