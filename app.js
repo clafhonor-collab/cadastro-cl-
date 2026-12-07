@@ -399,6 +399,13 @@
       // Staff: transforma um membro em membro piloto (ou de volta em jogador)
       async setMemberKind(userId, pilotOnly, note) { ok(await sb.rpc('set_member_kind', { p_user: userId, p_pilot_only: !!pilotOnly, p_note: note || null })); },
       async pilotageBoard() { return ok(await sb.rpc('pilotage_board')) || { offers: [], requests: [] }; },
+      // "Preciso de piloto" (supabase/pilotagem_procura.sql)
+      async pilotWantedBoard() { return ok(await sb.rpc('pilot_wanted_board')) || { wanted: [], offers: [], my_offers: [] }; },
+      async savePilotWanted(id, starts, ends, note) { return ok(await sb.rpc('save_pilot_wanted', { p_id: id || null, p_starts: starts, p_ends: ends, p_note: note || null })); },
+      async cancelPilotWanted(id) { ok(await sb.rpc('cancel_pilot_wanted', { p_id: id })); },
+      async offerPilotWanted(id, message, on = true) { ok(await sb.rpc('offer_pilot_wanted', { p_id: id, p_message: message || null, p_on: !!on })); },
+      async acceptPilotWantedOffer(offerId) { ok(await sb.rpc('accept_pilot_wanted_offer', { p_offer: offerId })); },
+      async markPilotWantedSeen() { ok(await sb.rpc('mark_pilot_wanted_seen')); },
       // Services (supabase/servicos.sql)
       async servicesBoard() { return ok(await sb.rpc('services_board')) || { ads: [], interests: [] }; },
       async saveServiceAd(id, o) { return ok(await sb.rpc('save_service_ad', { p_id: id || null, p: o })); },
@@ -721,6 +728,15 @@
       { pilot_id: 'pl1', about: 'Piloto Guerras e Ritos à noite (20h–23h). Já piloto a conta do Granito.', active: true, created_at: day(-10, 20), updated_at: day(-10, 20), status: 'approved', reviewed_by: 'u1', reviewed_at: day(-10, 21), review_note: null },
       { pilot_id: 'u5', about: 'Posso pilotar nos fins de semana, de tarde.', active: true, created_at: day(-6, 15), updated_at: day(0, 8), status: 'pending', reviewed_by: null, reviewed_at: null, review_note: null },
       { pilot_id: 'u0', about: 'Piloto em Portões e Guerras quando você precisar viajar.', active: true, created_at: day(-3, 21), updated_at: day(-3, 21), status: 'approved', reviewed_by: 'u1', reviewed_at: day(-3, 22), review_note: null },
+    ];
+    // Pilotagem: "Preciso de piloto" de exemplo
+    db.pilotWanted = [
+      { id: 801, account_id: 'u4', starts_on: localDay(new Date(Date.now() + 3 * 86400000)), ends_on: localDay(new Date(Date.now() + 10 * 86400000)), note: 'Vou viajar a trabalho. Preciso de alguém para as Guerras e a Vigília.', status: 'open', chosen_pilot: null, created_at: day(-1, 20), updated_at: day(-1, 20) },
+    ];
+    db.pilotWanted.push({ id: 802, account_id: 'u0', starts_on: localDay(new Date(Date.now() + 5 * 86400000)), ends_on: localDay(new Date(Date.now() + 12 * 86400000)), note: 'Férias com a família, sem internet.', status: 'open', chosen_pilot: null, created_at: day(-1, 9), updated_at: day(-1, 9) });
+    db.pilotWantedOffers = [
+      { id: 851, wanted_id: 802, pilot_id: 'pl1', message: 'Posso jogar as Guerras e a Vigília à noite.', status: 'pending', created_at: day(0, 8), decided_at: null, seen_at: null },
+      { id: 852, wanted_id: 802, pilot_id: 'u5', message: null, status: 'pending', created_at: day(0, 9), decided_at: null, seen_at: null },
     ];
     // Services: anúncios de exemplo
     db.serviceAds = [
@@ -1497,6 +1513,79 @@
           if (!was) pilotOnlyCleanupDemo(userId);
         } else t.pilot_only = false;
         if (!!pilotOnly !== was) db.history.push({ id: db.history.length + 1, user_id: userId, changed_by: state.user.id, changed_at: new Date().toISOString(), changes: { pilot_only: [was, !!pilotOnly] } });
+      },
+      async pilotWantedBoard() {
+        if (!isMember()) throw new Error('Só membros do clã');
+        const me = state.user.id; const today = localDay();
+        const active = (id) => ACTIVE_ROLES.includes(profile(id)?.role);
+        const wanted = db.pilotWanted.filter((w) => active(w.account_id) && ((w.status === 'open' && w.ends_on >= today) || (w.account_id === me && Date.parse(w.created_at) > Date.now() - 60 * 86400000)))
+          .sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.id - b.id)
+          .map((w) => ({ ...w, account_name: displayName(profile(w.account_id)), account_class: profile(w.account_id)?.char_class || null, mine: w.account_id === me,
+            chosen_pilot: w.account_id === me ? w.chosen_pilot : null,
+            chosen_pilot_name: w.account_id === me && w.chosen_pilot ? displayName(profile(w.chosen_pilot)) : null,
+            my_offer: db.pilotWantedOffers.find((o) => o.wanted_id === w.id && o.pilot_id === me)?.status || null,
+            offer_count: w.account_id === me ? db.pilotWantedOffers.filter((o) => o.wanted_id === w.id).length : null }));
+        const mineIds = new Set(db.pilotWanted.filter((w) => w.account_id === me).map((w) => w.id));
+        const offers = db.pilotWantedOffers.filter((o) => mineIds.has(o.wanted_id)).map((o) => ({ ...o, pilot_name: displayName(profile(o.pilot_id)), pilot_only: !!profile(o.pilot_id)?.pilot_only,
+          accounts: db.pilots.filter((x) => x.pilot_id === o.pilot_id && x.status === 'approved').length }));
+        const my_offers = db.pilotWantedOffers.filter((o) => o.pilot_id === me).map((o) => { const w = db.pilotWanted.find((x) => x.id === o.wanted_id);
+          return { id: o.id, wanted_id: o.wanted_id, status: o.status, decided_at: o.decided_at, account_id: w.account_id, account_name: displayName(profile(w.account_id)), starts_on: w.starts_on, ends_on: w.ends_on }; });
+        return { wanted, offers, my_offers };
+      },
+      async savePilotWanted(id, starts, ends, note) {
+        const me = state.user.id; const today = localDay();
+        if (profile(me)?.pilot_only) throw new Error('Membro piloto não tem conta própria para ser pilotada');
+        if (!starts || !ends) throw new Error('Informe o período');
+        if (starts < today) throw new Error('O período não pode começar no passado');
+        if (ends < starts) throw new Error('A data final precisa ser depois da inicial');
+        if ((Date.parse(ends) - Date.parse(starts)) / 86400000 > 90) throw new Error('O período pode ter no máximo 90 dias');
+        const n = String(note || '').trim().slice(0, 300) || null; const now = new Date().toISOString();
+        if (!id) {
+          if (db.pilotWanted.some((w) => w.account_id === me && w.status === 'open' && w.ends_on >= today)) throw new Error('Você já tem um anúncio aberto. Edite ou cancele o atual.');
+          const nid = db.nextId++;
+          db.pilotWanted.push({ id: nid, account_id: me, starts_on: starts, ends_on: ends, note: n, status: 'open', chosen_pilot: null, created_at: now, updated_at: now });
+          return nid;
+        }
+        const w = db.pilotWanted.find((x) => x.id === id && x.account_id === me && x.status === 'open');
+        if (!w) throw new Error('Anúncio não encontrado ou já fechado');
+        Object.assign(w, { starts_on: starts, ends_on: ends, note: n, updated_at: now });
+        return id;
+      },
+      async cancelPilotWanted(id) {
+        const w = db.pilotWanted.find((x) => x.id === id);
+        if (!w) return;
+        if (w.account_id !== state.user.id && !isOfficer()) throw new Error('Só o dono da conta ou a liderança');
+        if (w.status !== 'open') return;
+        w.status = 'cancelled';
+        db.pilotWantedOffers.forEach((o) => { if (o.wanted_id === id && o.status === 'pending') Object.assign(o, { status: 'declined', decided_at: new Date().toISOString() }); });
+      },
+      async offerPilotWanted(id, message, on = true) {
+        const me = state.user.id;
+        if (!on) { db.pilotWantedOffers = db.pilotWantedOffers.filter((o) => !(o.wanted_id === id && o.pilot_id === me && o.status === 'pending')); return; }
+        if (!isPilot(profile(me))) throw new Error('Só pilotos podem se oferecer. Marque "Também sou piloto" em Editar perfil.');
+        const w = db.pilotWanted.find((x) => x.id === id);
+        if (!w || w.status !== 'open' || w.ends_on < localDay()) throw new Error('Este anúncio não está mais aberto');
+        if (w.account_id === me) throw new Error('Este anúncio é seu');
+        if (db.pilots.some((x) => x.account_id === w.account_id && x.pilot_id === me && x.status === 'approved')) throw new Error('Você já pilota esta conta');
+        db.pilotWantedOffers = db.pilotWantedOffers.filter((o) => !(o.wanted_id === id && o.pilot_id === me));
+        db.pilotWantedOffers.push({ id: db.nextId++, wanted_id: id, pilot_id: me, message: String(message || '').trim().slice(0, 300) || null, status: 'pending', created_at: new Date().toISOString(), decided_at: null, seen_at: null });
+      },
+      async acceptPilotWantedOffer(offerId) {
+        const o = db.pilotWantedOffers.find((x) => x.id === offerId);
+        if (!o) throw new Error('Oferta não encontrada');
+        const w = db.pilotWanted.find((x) => x.id === o.wanted_id);
+        if (w.account_id !== state.user.id) throw new Error('Só o dono da conta escolhe o piloto');
+        if (w.status !== 'open') throw new Error('Este anúncio já foi fechado');
+        if (o.status !== 'pending') throw new Error('Esta oferta não está mais disponível');
+        const now = new Date().toISOString();
+        db.pilots = db.pilots.filter((x) => !(x.account_id === w.account_id && x.pilot_id === o.pilot_id));
+        db.pilots.push({ account_id: w.account_id, pilot_id: o.pilot_id, status: 'approved', reason: `Preciso de piloto: ${w.starts_on.slice(8)}/${w.starts_on.slice(5, 7)} a ${w.ends_on.slice(8)}/${w.ends_on.slice(5, 7)}`, requested_at: now, decided_at: now, decided_by: w.account_id });
+        Object.assign(w, { status: 'filled', chosen_pilot: o.pilot_id, updated_at: now });
+        db.pilotWantedOffers.forEach((x) => { if (x.wanted_id === w.id && x.status === 'pending') Object.assign(x, { status: x.id === o.id ? 'accepted' : 'declined', decided_at: now }); });
+      },
+      async markPilotWantedSeen() {
+        const mine = new Set(db.pilotWanted.filter((w) => w.account_id === state.user.id).map((w) => w.id));
+        db.pilotWantedOffers.forEach((o) => { if (mine.has(o.wanted_id) && !o.seen_at) o.seen_at = new Date().toISOString(); });
       },
       async servicesBoard() {
         if (!isMember()) throw new Error('Só membros do clã veem os serviços');
@@ -9169,8 +9258,8 @@
         <span class="spacer"></span>${board ? '<button class="btn primary" id="sv-new">+ Publicar anúncio</button>' : ''}</div>`;
     const pilotCard = `<a class="card sv-pilot" href="#/pilotagem">
         <span class="sv-pilot-ic" aria-hidden="true">✈️</span>
-        <span class="sv-pilot-body"><b>Pilotagem</b><span class="muted small">Pilotos do clã jogam na sua conta quando você precisa (com o seu pedido e o aceite do piloto)</span>
-          <span class="sv-pilot-meta">${plural(pilots, 'piloto disponível', 'pilotos disponíveis')}${pgInbox ? ` · <b class="c-gold">${plural(pgInbox, 'pedido', 'pedidos')} para você</b>` : ''}${pgReview ? ` · <b class="c-gold">${plural(pgReview, 'anúncio aguardando', 'anúncios aguardando')} aprovação</b>` : ''}</span></span>
+        <span class="sv-pilot-body"><b>Pilotagem</b><span class="muted small">Pilotos do clã jogam na sua conta quando você precisa. Vai viajar? Anuncie que precisa de piloto e escolha quem se oferecer.</span>
+          <span class="sv-pilot-meta">${plural(pilots, 'piloto disponível', 'pilotos disponíveis')}${pwOpenOthers().length ? ` · <b class="c-gold">${plural(pwOpenOthers().length, 'membro precisando', 'membros precisando')} de piloto</b>` : ''}${pgInbox ? ` · <b class="c-gold">${plural(pgInbox, 'pedido', 'pedidos')} para você</b>` : ''}${pgReview ? ` · <b class="c-gold">${plural(pgReview, 'anúncio aguardando', 'anúncios aguardando')} aprovação</b>` : ''}</span></span>
         <span class="sv-pilot-go" aria-hidden="true">Abrir →</span></a>`;
     if (!board) {
       main.innerHTML = `${head}${pilotCard}<div class="card empty">Os anúncios de serviços ainda não estão ativados. Peça ao líder para rodar o arquivo <b>supabase/servicos.sql</b> no Supabase.</div>`;
@@ -9331,8 +9420,18 @@
   const PILOTAGE_MAX_OPEN = 3;
   const PILOTAGE_STATUS = { pending: ['⏳ Aguardando o piloto', 'c-gold'], accepted: ['✔ Aceito', 'c-yes'], declined: ['✖ Recusado', 'c-no'], cancelled: ['Cancelado', 'muted'] };
   async function loadPilotage() {
-    try { state.pilotage = await api.pilotageBoard(); } catch { state.pilotage = null; } // null = SQL ainda não rodado
+    await Promise.all([
+      api.pilotageBoard().then((b) => { state.pilotage = b; }).catch(() => { state.pilotage = null; }), // null = SQL ainda não rodado
+      api.pilotWantedBoard().then((b) => { state.pilotWanted = b; }).catch(() => { state.pilotWanted = null; }),
+    ]);
   }
+  // "Preciso de piloto": datas e período
+  const pwDM = (ymd) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
+  const pwDays = (w) => Math.round((Date.parse(w.ends_on) - Date.parse(w.starts_on)) / 86400000) + 1;
+  const pwPeriod = (w) => `${pwDM(w.starts_on)} a ${pwDM(w.ends_on)} · ${plural(pwDays(w), 'dia', 'dias')}`;
+  const pwWhen = (w) => { const t = localDay(); return w.starts_on > t ? `começa em ${plural(Math.round((Date.parse(w.starts_on) - Date.parse(t)) / 86400000), 'dia', 'dias')}` : 'em andamento'; };
+  // Anúncios abertos de outros membros (os pilotos podem se oferecer)
+  const pwOpenOthers = () => (state.pilotWanted?.wanted || []).filter((w) => !w.mine && w.status === 'open' && w.ends_on >= localDay());
   // Pedidos de pilotagem esperando a minha resposta (sou o piloto)
   const pilotageInbox = () => (state.pilotage?.requests || []).filter((r) => r.pilot_id === state.user?.id && r.status === 'pending');
   // Anúncios esperando a aprovação da staff (líder e oficiais com a permissão "Gerenciar pilotos de contas")
@@ -9441,7 +9540,57 @@
           : `${status(r)}${!asPilot && !staff && r.status === 'pending' ? ` <button class="btn small ghost" data-pg-cancel="${r.id}">Cancelar</button>` : ''}`}
       </div>`;
 
+    // ----- "Preciso de piloto" -----
+    const PW = state.pilotWanted;
+    const today = localDay();
+    const myWanted = PW ? PW.wanted.filter((w) => w.mine) : [];
+    const myOpen = myWanted.find((w) => w.status === 'open' && w.ends_on >= today);
+    const myFilled = myWanted.filter((w) => w.status === 'filled' && w.ends_on >= today);
+    const offersOf = (id) => (PW?.offers || []).filter((o) => o.wanted_id === id);
+    const othersWanted = PW ? pwOpenOthers() : [];
+    const pwOfferRow = (o) => `<div class="pilot-row pg-req">
+        <div class="spacer"><b>${esc(o.pilot_name)}</b>${o.pilot_only ? ' <span class="pilot-tag">membro piloto</span>' : ''}${o.seen_at ? '' : ' <span class="badge">novo</span>'}
+          <div class="muted small">${o.accounts ? `pilota ${plural(o.accounts, 'conta', 'contas')} no clã` : 'ainda não pilota contas no site'} · ${fmtD(o.created_at)}${o.message ? ` · “${esc(o.message)}”` : ''}</div></div>
+        ${o.status === 'pending' ? `<button class="btn small primary" data-pw-accept="${o.id}">Escolher</button>` : `<span class="small ${o.status === 'accepted' ? 'c-yes' : 'muted'}">${o.status === 'accepted' ? '✔ Escolhido' : 'Não escolhido'}</span>`}
+      </div>`;
+    const pwMine = !PW ? '<p class="muted small" style="margin:0">Ainda não ativado: o líder precisa rodar o arquivo <b>supabase/pilotagem_procura.sql</b> no Supabase.</p>'
+      : isPilotOnly(me) ? '<p class="muted small" style="margin:0">Como membro piloto, você não tem conta própria para ser pilotada.</p>'
+      : myOpen ? `<div class="pw-box">
+          <div class="row" style="gap:8px;flex-wrap:wrap"><b>📅 ${esc(pwPeriod(myOpen))}</b><span class="muted small">${esc(pwWhen(myOpen))}</span><span class="spacer"></span>
+            <button class="btn small" data-pw-edit="${myOpen.id}">✎ Editar</button><button class="btn small ghost danger" data-pw-cancel="${myOpen.id}">Cancelar anúncio</button></div>
+          ${myOpen.note ? `<p class="pg-about" style="margin:6px 0 0">${esc(myOpen.note)}</p>` : ''}
+          <h3 class="pw-h">Pilotos que se ofereceram (${offersOf(myOpen.id).length})</h3>
+          ${offersOf(myOpen.id).length ? `<div>${offersOf(myOpen.id).map(pwOfferRow).join('')}</div>
+            <p class="muted small" style="margin:6px 0 0">Ao escolher, o piloto passa a pilotar a sua conta e pode responder aos eventos por ela. Quando você voltar, tire o piloto em <b>Meu perfil → Pilotos</b>.</p>`
+            : '<p class="muted small" style="margin:0">Ninguém se ofereceu ainda. Os pilotos do clã veem o seu anúncio aqui na Pilotagem e recebem o aviso no sininho.</p>'}
+        </div>`
+      : `<p class="muted small" style="margin:0 0 8px">Vai viajar ou ficar um tempo sem jogar? Anuncie o período e os pilotos do clã se oferecem. Você escolhe quem vai pilotar a sua conta. Não precisa ser piloto para anunciar.</p>
+         <button class="btn primary" id="pw-new">📣 Anunciar que preciso de piloto</button>`;
+    const pwFilledHtml = myFilled.map((w) => `<p class="c-yes small" style="margin:8px 0 0">✔ <b>${esc(w.chosen_pilot_name || 'O piloto')}</b> vai pilotar a sua conta de ${esc(pwPeriod(w))}.</p>`).join('');
+    const pwCard = (w) => {
+      const flying = approvedPilotIds(w.account_id).includes(myId);
+      const action = flying ? '<span class="c-yes small">✔ Você já pilota esta conta</span>'
+        : !amPilot ? '<span class="muted small" title="Marque “Também sou piloto” em Editar perfil">Só pilotos podem se oferecer</span>'
+        : w.my_offer === 'pending' ? `<span class="c-yes small">✔ Você se ofereceu</span><button class="btn small ghost" data-pw-undo="${w.id}">Desistir</button>`
+        : w.my_offer === 'declined' ? '<span class="muted small">Outro piloto foi escolhido</span>'
+        : `<button class="btn small primary" data-pw-offer="${w.id}">✋ Posso pilotar</button>`;
+      return `<div class="card pw-card" data-pw="${w.id}">
+          <div class="pg-offer-head"><span class="pg-icon" aria-hidden="true">🆘</span>
+            <div class="spacer"><b>${esc(w.account_name)}</b> ${w.account_class ? classTag(w.account_class) : ''}<div class="muted small">precisa de piloto · ${esc(pwWhen(w))}</div></div></div>
+          <div class="pw-period">📅 ${esc(pwPeriod(w))}</div>
+          ${w.note ? `<p class="pg-about">${esc(w.note)}</p>` : ''}
+          <div class="row" style="gap:8px">${action}<span class="spacer"></span>${isOfficer() ? `<button class="btn small ghost danger" data-pw-remove="${w.id}" title="Moderação: tirar este anúncio">Remover</button>` : ''}</div>
+        </div>`;
+    };
+    const pwSection = `<div class="card pw-mine" style="margin-bottom:16px">
+        <h2>🆘 Precisa de um piloto?</h2>${pwMine}${pwFilledHtml}
+      </div>
+      ${othersWanted.length ? `<h2>🆘 Membros precisando de piloto (${othersWanted.length})</h2>
+        ${amPilot ? '' : '<p class="muted small" style="margin:0 0 8px">Quer ajudar? Marque <b>“Também sou piloto”</b> em Editar perfil para poder se oferecer.</p>'}
+        <div class="pg-grid" style="margin-bottom:16px">${othersWanted.map(pwCard).join('')}</div>` : ''}`;
+
     main.innerHTML = `${head}
+      ${pwSection}
       <p class="muted small" style="margin-top:0">Peça a um piloto para jogar na sua conta (por exemplo, quando você for viajar). Quando ele aceita, passa a pilotar a sua conta:
         pode responder aos eventos por ela em <b>“Respondendo como”</b>. Você tira o piloto quando quiser em <b>Meu perfil → Pilotos</b>. Até ${PILOTAGE_MAX_OPEN} pedidos em aberto por pessoa.</p>
       ${review.length ? `<h2>🛡 Anúncios aguardando aprovação (${review.length})</h2>
@@ -9486,6 +9635,32 @@
       renderHeader('pilotage');
     };
     $('#pg-become')?.addEventListener('click', () => openProfile());
+    // "Preciso de piloto"
+    const pwById = (id) => (PW?.wanted || []).find((w) => w.id === Number(id));
+    $('#pw-new')?.addEventListener('click', () => openPilotWantedForm(null, () => after('Anúncio publicado: os pilotos do clã já podem se oferecer')));
+    main.querySelectorAll('[data-pw-edit]').forEach((b) => b.addEventListener('click', () => openPilotWantedForm(pwById(b.dataset.pwEdit), () => after('Anúncio atualizado'))));
+    main.querySelectorAll('[data-pw-cancel], [data-pw-remove]').forEach((b) => b.addEventListener('click', async () => {
+      const w = pwById(b.dataset.pwCancel || b.dataset.pwRemove);
+      const mineW = !!b.dataset.pwCancel;
+      if (!(await confirmDialog(mineW ? 'Cancelar o seu anúncio de “preciso de piloto”? As ofertas dos pilotos são descartadas.'
+        : `Remover o anúncio de ${w.account_name}? (moderação da liderança)`, mineW ? 'Cancelar anúncio' : 'Remover'))) return;
+      try { await api.cancelPilotWanted(w.id); await after(mineW ? 'Anúncio cancelado' : 'Anúncio removido'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-pw-offer]').forEach((b) => b.addEventListener('click', () => openPilotWantedOffer(pwById(b.dataset.pwOffer), () => after('Oferta enviada: o dono da conta recebe o aviso no sininho'))));
+    main.querySelectorAll('[data-pw-undo]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api.offerPilotWanted(Number(b.dataset.pwUndo), null, false); await after('Oferta retirada'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-pw-accept]').forEach((b) => b.addEventListener('click', async () => {
+      const o = (PW?.offers || []).find((x) => x.id === Number(b.dataset.pwAccept));
+      const w = pwById(o?.wanted_id);
+      if (!o || !w) return;
+      if (!(await confirmDialog(`Escolher ${o.pilot_name} para pilotar a sua conta de ${pwPeriod(w)}? Ele passa a pilotar a sua conta e pode responder aos eventos por ela. Os outros pilotos são avisados que não foram escolhidos.`, 'Escolher'))) return;
+      try { await api.acceptPilotWantedOffer(o.id); await after(`${o.pilot_name} agora pilota a sua conta`); } catch (e) { fail(e); }
+    }));
+    // Dono viu as ofertas: o aviso some do sininho
+    if ((PW?.offers || []).some((o) => !o.seen_at)) {
+      api.markPilotWantedSeen().then(() => { PW.offers.forEach((o) => { o.seen_at ||= new Date().toISOString(); }); renderBell(); }).catch((e) => console.warn('pilotagem', e));
+    }
     $('#pg-link')?.addEventListener('click', () => copy(offerUrl(myId), 'Link do anúncio copiado'));
     $('#pg-qr')?.addEventListener('click', () => openOfferShare(myOffer));
     // Aberto por um link de anúncio: rola até ele e destaca
@@ -9655,6 +9830,59 @@
         catch (e) { if (e?.name !== 'AbortError') toast('Não foi possível compartilhar. Use “Baixar imagem”.', true); }
       });
       dlg.addEventListener('close', () => setTimeout(() => URL.revokeObjectURL(src), 1000), { once: true });
+    });
+  }
+
+  function openPilotWantedForm(w, after) {
+    const today = localDay();
+    const max = new Date(Date.parse(today) + 120 * 86400000).toISOString().slice(0, 10);
+    openDialog(`<form class="stack" id="pw-form" novalidate>
+        <h2>${w ? 'Editar anúncio' : '📣 Preciso de piloto'}</h2>
+        <p class="muted small" style="margin:0">Os pilotos do clã veem o seu anúncio, recebem o aviso no sininho e se oferecem. Você escolhe quem vai pilotar a sua conta (${esc(displayName(state.me))}).</p>
+        <div class="row pw-dates">
+          <div class="field"><label for="pw-start">De</label><input type="date" id="pw-start" required min="${today}" max="${max}" value="${esc(w?.starts_on || '')}"></div>
+          <div class="field"><label for="pw-end">Até</label><input type="date" id="pw-end" required min="${today}" value="${esc(w?.ends_on || '')}"></div>
+        </div>
+        <span class="muted small" id="pw-len"></span>
+        <div class="field"><label for="pw-note">Recado <span class="muted small">(opcional)</span></label>
+          <textarea id="pw-note" rows="3" maxlength="300" placeholder="Ex.: vou viajar, preciso de alguém para as Guerras e a Vigília à noite.">${esc(w?.note || '')}</textarea></div>
+        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">${w ? 'Salvar' : 'Publicar anúncio'}</button></div>
+      </form>`, (d) => {
+      const st = $('#pw-start', d); const en = $('#pw-end', d);
+      const upd = () => {
+        if (st.value) en.min = st.value;
+        const n = st.value && en.value ? Math.round((Date.parse(en.value) - Date.parse(st.value)) / 86400000) + 1 : 0;
+        $('#pw-len', d).textContent = n > 0 ? `${plural(n, 'dia', 'dias')} de pilotagem${n > 91 ? ' · máximo de 90 dias' : ''}` : '';
+      };
+      st.addEventListener('change', () => { if (en.value && en.value < st.value) en.value = st.value; upd(); });
+      en.addEventListener('change', upd); upd();
+      $('#pw-form', d).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!validateForm(e.target)) return;
+        if (en.value < st.value) { toast('A data final precisa ser depois da inicial', true); return; }
+        if ((Date.parse(en.value) - Date.parse(st.value)) / 86400000 > 90) { toast('O período pode ter no máximo 90 dias', true); return; }
+        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
+        try { await api.savePilotWanted(w?.id || null, st.value, en.value, $('#pw-note', d).value.trim()); dlg.close(); await after(); }
+        catch (err) { fail(err); btn.disabled = false; }
+      });
+    });
+  }
+  function openPilotWantedOffer(w, after) {
+    openDialog(`<form class="stack" id="pwo-form">
+        <h2>✋ Posso pilotar</h2>
+        <div class="card sv-mini"><b>${esc(w.account_name)}</b> ${w.account_class ? classTag(w.account_class) : ''}<div class="muted small">📅 ${esc(pwPeriod(w))}</div>
+          ${w.note ? `<div class="small" style="margin-top:4px">“${esc(w.note)}”</div>` : ''}</div>
+        <div class="field"><label for="pwo-msg">Mensagem <span class="muted small">(opcional)</span></label>
+          <textarea id="pwo-msg" rows="3" maxlength="300" placeholder="Ex.: posso jogar as Guerras e a Vigília nesse período, à noite."></textarea></div>
+        <p class="muted small" style="margin:0">${esc(w.account_name)} recebe o aviso no sininho. Se escolher você, você passa a pilotar a conta e ela aparece em “Respondendo como”.</p>
+        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">Me oferecer</button></div>
+      </form>`, (d) => {
+      $('#pwo-form', d).addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
+        try { await api.offerPilotWanted(w.id, $('#pwo-msg', d).value.trim(), true); dlg.close(); await after(); }
+        catch (err) { fail(err); btn.disabled = false; }
+      });
     });
   }
 
@@ -10520,6 +10748,29 @@
     (state.pilots || []).filter((p) => p.account_id === me && p.status === 'pending').forEach((p) => {
       mine.push({ icon: '✈️', text: `<b>${esc(nameOf(p.pilot_id))}</b> pediu para pilotar sua conta`, href: '#/perfil' });
     });
+    // "Preciso de piloto": ofertas no meu anúncio, fui escolhido, pedidos novos (pilotos) e fim do período
+    {
+      const PWB = state.pilotWanted;
+      if (PWB) {
+        const wById = (id) => PWB.wanted.find((w) => w.id === id);
+        PWB.offers.filter((o) => !o.seen_at && o.status === 'pending').forEach((o) => {
+          const w = wById(o.wanted_id);
+          mine.push({ icon: '✋', text: `<b>${esc(o.pilot_name)}</b> se ofereceu para pilotar a sua conta`, sub: `${w ? esc(pwPeriod(w)) : ''}${o.message ? ` · “${esc(o.message)}”` : ''}`, href: '#/pilotagem' });
+        });
+        PWB.my_offers.filter((o) => o.status === 'accepted' && o.decided_at && Date.now() - Date.parse(o.decided_at) < 3 * 86400000).forEach((o) => {
+          mine.push({ icon: '✈️', text: `<b>${esc(o.account_name)}</b> escolheu você como piloto`, sub: `${esc(pwPeriod(o))} · a conta já aparece em “Respondendo como”`, href: '#/pilotagem' });
+        });
+        if (isPilot(state.me)) {
+          const fresh = pwOpenOthers().filter((w) => !w.my_offer && !approvedPilotIds(w.account_id).includes(me) && Date.now() - Date.parse(w.created_at) < 3 * 86400000);
+          if (fresh.length) mine.push({ icon: '🆘', text: fresh.length === 1 ? `<b>${esc(fresh[0].account_name)}</b> precisa de piloto` : `${fresh.length} membros precisando de piloto`, sub: fresh.length === 1 ? esc(pwPeriod(fresh[0])) : 'Veja na Pilotagem', href: '#/pilotagem' });
+        }
+        const t = localDay();
+        PWB.wanted.filter((w) => w.mine && w.status === 'filled' && w.chosen_pilot && w.ends_on < t
+          && Date.parse(t) - Date.parse(w.ends_on) <= 7 * 86400000 && approvedPilotIds(me).includes(w.chosen_pilot)).forEach((w) => {
+          mine.push({ icon: '⏰', text: `Terminou o período de pilotagem com <b>${esc(w.chosen_pilot_name || 'o piloto')}</b>`, sub: 'Se não precisar mais, tire o piloto em Meu perfil → Pilotos', href: '#/perfil' });
+        });
+      }
+    }
     pilotageInbox().forEach((r) => {
       mine.push({ icon: '✈️', text: `<b>${esc(r.account_name)}</b> pediu seus serviços de pilotagem`, sub: r.message ? `“${esc(r.message)}”` : 'Aceite ou recuse na Pilotagem', href: '#/pilotagem' });
     });

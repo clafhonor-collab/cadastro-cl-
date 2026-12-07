@@ -1946,3 +1946,13 @@ fieldset.invalid { border-color: #ef4444; }
   .sv-pilot { align-items: flex-start; }
   .sv-pilot-go { display: none; }
 }
+
+/* ---------- Pilotagem: "Preciso de piloto" ---------- */
+.pw-mine { border-color: rgba(232, 70, 31, .45); }
+.pw-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel-2); }
+.pw-h { margin: 12px 0 6px; font-size: .95rem; }
+.pw-card { border-color: rgba(232, 70, 31, .35); }
+.pw-card.focus { border-color: var(--gold); }
+.pw-period { font-weight: 600; margin: 6px 0 2px; }
+.pw-dates { gap: 12px; flex-wrap: wrap; }
+.pw-dates .field { flex: 1 1 140px; margin: 0; }
