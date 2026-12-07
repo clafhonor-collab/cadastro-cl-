@@ -1892,3 +1892,10 @@ fieldset.invalid { border-color: #ef4444; }
 .le-captcha { margin: 10px 0 0; min-height: 0; }
 .le-captcha:empty { display: none; }
 .le-captcha[hidden] { display: none; }
+
+/* ---------- Clãs rivais: cópia local e pedidos ao líder ---------- */
+.rv-sync { margin: -4px 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--muted); }
+.rv-sync b { color: var(--text); }
+.rv-sync.warn { border-color: rgba(220, 170, 82, .55); color: var(--gold); }
+.rv-wait { margin-bottom: 14px; border-color: rgba(220, 170, 82, .5); }
+.rv-wait ul { margin: 6px 0 0; }

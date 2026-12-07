@@ -188,6 +188,8 @@
     }
     // Clãs rivais: chamada à função compartilhada, com o login deste site
     async function rivalsHub(action, payload = {}) {
+      // Só o líder conversa com o banco do INFERNUM (o login de oficiais e membros nunca sai do site)
+      if (state.me?.role !== 'leader') throw new Error('Só o líder conversa com o banco compartilhado do INFERNUM');
       const { data } = await sb.auth.getSession();
       const r = await fetch(RIVALS_HUB, {
         method: 'POST',
@@ -200,7 +202,19 @@
     }
     return {
       async currentUser() { const { data } = await sb.auth.getSession(); return data.session?.user ?? null; },
-      async rivals() { try { return await rivalsHub('list'); } catch (e) { console.warn('rivals', e); return null; } },
+      async rivals() { return rivalsHub('list'); },
+      // Cópia local dos clãs rivais (supabase/rivais_autorizacao.sql); undefined = SQL ainda não rodado
+      async rivalCache() {
+        const r = await sb.from('rival_cache').select('data, synced_at, synced_by').eq('id', 1).maybeSingle();
+        if (r.error) throw r.error;
+        return r.data;
+      },
+      async rivalCacheInfo() {
+        const r = await sb.from('rival_cache').select('synced_at').eq('id', 1).maybeSingle();
+        if (r.error) throw r.error;
+        return r.data;
+      },
+      async saveRivalCache(data) { return ok(await sb.rpc('save_rival_cache', { p: data })); },
       async importRivalScan(o) { return (await rivalsHub('import', o)).id; },
       async deleteRivalScan(id) { await rivalsHub('delete', { id }); },
       // Ciclos do jogo (Sombras / Imortal), cadastrados pela liderança
@@ -1088,12 +1102,27 @@
         db.cycles = db.cycles.filter((c) => c.id !== id);
       },
       async rivals() {
-        if (!isOfficer()) return { scans: [], players: [] };
+        if (!isLeader()) throw new Error('Só o líder conversa com o banco compartilhado do INFERNUM');
         return { scans: db.rivalScans.map((x) => ({ ...x })), players: db.rivalPlayers.map((x) => ({ ...x })),
           log: db.rivalLog.slice().sort((a, b) => b.created_at.localeCompare(a.created_at)).map((x) => ({ ...x })) };
       },
+      async rivalCache() {
+        if (!isOfficer()) throw new Error('permission denied for table rival_cache');
+        if (db.rivalCache === undefined) {
+          // Demonstração: cópia de 9 dias atrás (para mostrar o lembrete do líder)
+          db.rivalCache = { data: { scans: db.rivalScans.map((x) => ({ ...x })), players: db.rivalPlayers.map((x) => ({ ...x })), log: db.rivalLog.map((x) => ({ ...x })) },
+            synced_at: day(-9, 21), synced_by: 'u0' };
+        }
+        return db.rivalCache ? JSON.parse(JSON.stringify(db.rivalCache)) : null;
+      },
+      async rivalCacheInfo() { const c = await this.rivalCache(); return c ? { synced_at: c.synced_at } : null; },
+      async saveRivalCache(data) {
+        if (!isLeader()) throw new Error('Só o líder atualiza os clãs rivais');
+        db.rivalCache = { data: JSON.parse(JSON.stringify({ scans: data.scans, players: data.players, log: data.log || [] })), synced_at: new Date().toISOString(), synced_by: state.user.id };
+        return db.rivalCache.synced_at;
+      },
       async importRivalScan(o) {
-        if (!isOfficer()) throw new Error('Só oficiais e o líder importam clãs rivais');
+        if (!isLeader()) throw new Error('Só o líder conversa com o banco compartilhado do INFERNUM');
         if (!String(o.clan_name || '').trim()) throw new Error('Informe o nome do clã');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(o.scanned_on || '') || o.scanned_on > localDay()) throw new Error('Data da leitura inválida');
         if (!o.players?.length || o.players.length > 150) throw new Error('A leitura precisa ter de 1 a 150 jogadores');
@@ -1106,7 +1135,7 @@
         return id;
       },
       async deleteRivalScan(id) {
-        if (!isOfficer()) throw new Error('Só oficiais e o líder apagam leituras');
+        if (!isLeader()) throw new Error('Só o líder conversa com o banco compartilhado do INFERNUM');
         const sc = db.rivalScans.find((x) => x.id === id);
         if (sc) db.rivalLog.push({ id: db.nextId++, scan_id: id, action: 'delete', clan_name: sc.clan_name, scanned_on: sc.scanned_on,
           players: db.rivalPlayers.filter((x) => x.scan_id === id).length, actor_clan: (CFG.clanName || 'FOR HONOR'), actor_name: displayName(state.me), created_at: new Date().toISOString() });
@@ -1682,7 +1711,8 @@
       async resetPerms() { if (!isLeader()) throw new Error('Só o líder altera as configurações'); db.perms = {}; },
       async requests() { return db.requests.filter((r) => isLeader() || r.requested_by === state.user.id).map((r) => ({ ...r })); },
       async createRequest(r) {
-        if (state.me?.role !== 'officer' || db.perms[r.perm_key] !== 'approval') throw new Error('Esta ação não está marcada para aprovação');
+        const pm = db.perms[r.perm_key] || 'allow';
+        if (state.me?.role !== 'officer' || (pm !== 'approval' && !(PERM_BY_KEY[r.perm_key]?.forced && pm !== 'deny'))) throw new Error('Esta ação não está marcada para aprovação');
         db.requests.unshift({ id: db.nextId++, ...r, requested_by: state.user.id, requested_at: new Date().toISOString(), status: 'pending', decided_by: null, decided_at: null, note: null });
       },
       async decideRequest(id, status, note, summary) {
@@ -2008,8 +2038,8 @@
       { key: 'cycles', label: 'Gerenciar ciclos', desc: 'Cadastrar, editar e apagar os ciclos (Sombras / Imortal)', approval: true },
     ] },
     { group: 'Clãs rivais', items: [
-      { key: 'rivals_view', label: 'Ver os clãs rivais', desc: 'Estatísticas dos outros clãs, compartilhadas com o INFERNUM, no menu 📊 (só esconde na tela)' },
-      { key: 'rivals_import', label: 'Importar e apagar leituras', desc: 'Enviar a planilha de mapeamento (Scout) e apagar leituras (vale para os dois clãs)' },
+      { key: 'rivals_view', label: 'Ver os clãs rivais', desc: 'Estatísticas dos outros clãs, compartilhadas com o INFERNUM, no menu 📊. Os oficiais veem a cópia guardada no nosso banco, atualizada quando você abre a página' },
+      { key: 'rivals_import', label: 'Importar e apagar leituras', desc: 'Enviar a planilha de mapeamento (Scout) e apagar leituras (vale para os dois clãs). Sempre passa pela sua autorização: só o seu login conversa com o banco do INFERNUM', approval: true, forced: true },
     ] },
     { group: 'Malah News', items: [
       { key: 'news_publish', label: 'Publicar e editar edições', approval: true },
@@ -2037,7 +2067,8 @@
   // settings: modo de cada função; requests: pedidos que eu posso ver (líder: todos; oficial: os meus)
   const perms = { settings: {}, requests: [], ready: false };
   const isLeader = () => state.me?.role === 'leader';
-  const permMode = (key) => perms.settings[key] || 'allow';
+  // "forced": a função nunca fica liberada direto para oficiais (Permitido vira Precisa de aprovação)
+  const permMode = (key) => { const m = perms.settings[key] || 'allow'; return m === 'allow' && PERM_BY_KEY[key]?.forced ? 'approval' : m; };
   // O oficial (ou o líder) pode ver/usar esta função?
   const can = (key) => isOfficer() && (isLeader() || permMode(key) !== 'deny');
   const pendingRequests = () => perms.requests.filter((r) => r.status === 'pending');
@@ -2084,8 +2115,11 @@
     removeMember: (raw, id, reason) => ['member_remove', `${memberById(id)?.role === 'pending' ? 'Recusar a entrada de' : 'Remover do clã'} ${nameOf(id)}${reason ? ` · motivo: “${reason}”` : ''}`],
     saveCycle: (raw, o) => ['cycles', `${o?.id ? 'Editar o' : 'Cadastrar um'} ciclo ${o?.side === 'immortal' ? 'Imortal' : 'das Sombras'} começando em ${String(o?.starts_on || '').split('-').reverse().join('/')}`],
     deleteCycle: () => ['cycles', 'Apagar um ciclo'],
-    importRivalScan: (raw, o) => ['rivals_import', `Importar a leitura do clã ${o?.clan_name || ''}`],
-    deleteRivalScan: () => ['rivals_import', 'Apagar uma leitura de clã rival'],
+    importRivalScan: (raw, o) => ['rivals_import', `Enviar ao banco do INFERNUM a leitura do clã ${o?.clan_name || ''}${o?.scanned_on ? ` de ${String(o.scanned_on).split('-').reverse().join('/')}` : ''}${o?.players?.length ? ` (${o.players.length} jogadores)` : ''}`],
+    deleteRivalScan: (raw, id) => {
+      const sc = RIV_DATA?.scans?.find((x) => x.id === Number(id));
+      return ['rivals_import', sc ? `Apagar do banco do INFERNUM a leitura do clã ${sc.clan_name} de ${sc.scanned_on.split('-').reverse().join('/')}` : 'Apagar uma leitura de clã rival do banco do INFERNUM'];
+    },
     renameMember: (raw, id, name) => (id === state.user.id ? null : ['member_rename', `Trocar o nick de ${nameOf(id)} para “${String(name || '').trim()}”`]),
     addNote: () => ['notes'],
     addPilot: () => ['pilots'],
@@ -2153,6 +2187,17 @@
     deleteResult: ([id]) => [Number(id)],
     saveCycle: ([o]) => [{ id: o?.id ? Number(o.id) : null, starts_on: String(o?.starts_on || '').slice(0, 10), side: o?.side === 'immortal' ? 'immortal' : 'shadows' }],
     deleteCycle: ([id]) => [Number(id)],
+    importRivalScan: ([o]) => {
+      const num = o?.clan_number === null || o?.clan_number === undefined || o?.clan_number === '' ? null : Number(o.clan_number);
+      const int = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+      return [{
+        clan_name: String(o?.clan_name || '').trim().slice(0, 60), clan_number: Number.isSafeInteger(num) ? num : null,
+        scanned_on: String(o?.scanned_on || '').slice(0, 10), source: o?.source ? String(o.source).slice(0, 200) : null,
+        players: (Array.isArray(o?.players) ? o.players : []).slice(0, 150).map((x) => ({
+          name: String(x?.name || '').slice(0, 60), ...Object.fromEntries(ATTRS.map((a) => [a.key, int(x?.[a.key])])), note: x?.note ? String(x.note).slice(0, 200) : null })),
+      }];
+    },
+    deleteRivalScan: ([id]) => [Number(id)],
   };
   let RAW = null; // operações sem a checagem de permissão (o líder usa ao aprovar)
   function withPermissions(raw) {
@@ -7946,7 +7991,7 @@
         ${g.items.map((p) => `<div class="perm-row">
           <div class="spacer"><b>${esc(p.label)}</b>${p.desc ? `<div class="muted small">${esc(p.desc)}</div>` : ''}</div>
           <div class="seg" role="group" aria-label="${esc(p.label)}">
-            ${PERM_MODES.filter(([m]) => m !== 'approval' || p.approval).map(([m, l]) => `<button class="${permMode(p.key) === m ? 'on' : ''} mode-${m}" data-perm="${p.key}" data-mode="${m}" title="${esc(l)}"><span class="pm-l">${l}</span><span class="pm-s">${{ allow: 'Permitido', approval: 'Aprovação', deny: 'Bloqueado' }[m]}</span></button>`).join('')}
+            ${PERM_MODES.filter(([m]) => (m !== 'approval' || p.approval) && !(m === 'allow' && p.forced)).map(([m, l]) => `<button class="${permMode(p.key) === m ? 'on' : ''} mode-${m}" data-perm="${p.key}" data-mode="${m}" title="${esc(l)}"><span class="pm-l">${l}</span><span class="pm-s">${{ allow: 'Permitido', approval: 'Aprovação', deny: 'Bloqueado' }[m]}</span></button>`).join('')}
           </div>
         </div>`).join('')}
       </div>`;
@@ -8006,6 +8051,7 @@
         return;
       }
       try { await RAW.decideRequest(r.id, 'approved', null, checked.text); toast('Aprovado e aplicado'); } catch (e) { fail(e); }
+      if (/RivalScan$/.test(r.method)) await syncRivalCache().catch((e) => console.warn('cópia dos rivais', e));
       state.members = await api.members();
       await viewConfig();
     }));
@@ -8661,13 +8707,18 @@
           const go = clans.filter((c) => c.include);
           if (!go.length) { toast('Marque ao menos um clã', true); return; }
           const btn = $('#sc-go', d); btn.disabled = true; btn.textContent = 'Importando…';
+          let asked = 0;
           try {
             for (const c of go) {
-              await api.importRivalScan({ clan_name: c.clan_name, clan_number: c.clan_number, scanned_on: date, source: c.source,
-                players: c.players.map(({ line, ...x }) => x) });
+              try {
+                await api.importRivalScan({ clan_name: c.clan_name, clan_number: c.clan_number, scanned_on: date, source: c.source,
+                  players: c.players.map(({ line, ...x }) => x) });
+              } catch (err) { if (err instanceof PendingApproval) asked++; else throw err; }
             }
             dlg.close();
-            toast(`${go.length} clã${go.length > 1 ? 's' : ''} importado${go.length > 1 ? 's' : ''}`);
+            toast(asked ? `⏳ ${asked === 1 ? 'Pedido enviado' : `${asked} pedidos enviados`} ao líder: a leitura vai para o banco do INFERNUM quando ele autorizar`
+              : `${go.length} clã${go.length > 1 ? 's' : ''} importado${go.length > 1 ? 's' : ''}`);
+            if (asked) await loadPerms();
             await after();
           } catch (err) { btn.disabled = false; btn.textContent = 'Importar'; fail(err); }
         });
@@ -8678,6 +8729,52 @@
 
   const RIV = { stat: 'avg', clan: '', attr: 'resonance', q: '' };
   let RIV_DATA = null;
+  let RIV_META = {};
+  // Só o líder conversa com o banco do INFERNUM. Abrir a página = enviar os pedidos dos oficiais e atualizar a cópia local.
+  async function syncRivalCache() {
+    const live = await api.rivals();
+    let savedAt = null;
+    try { savedAt = await api.saveRivalCache(live); } catch (e) { console.warn('cópia local dos rivais', e); }
+    state.rivalSync = savedAt ? { synced_at: savedAt } : state.rivalSync;
+    return { live, savedAt };
+  }
+  async function pushRivalRequests() {
+    await loadPerms();
+    const reqs = pendingRequests().filter((r) => /RivalScan$/.test(r.method))
+      .sort((a, b) => Date.parse(a.requested_at) - Date.parse(b.requested_at));
+    const out = { ok: 0, failed: 0 };
+    for (const r of reqs) {
+      try {
+        const checked = await checkRequest(r);
+        await RAW[r.method](...checked.args);
+        await RAW.decideRequest(r.id, 'approved', 'Enviado quando o líder abriu Clãs rivais', checked.text);
+        out.ok++;
+      } catch (e) {
+        out.failed++;
+        try { await RAW.decideRequest(r.id, 'failed', e?.message || 'Erro ao enviar'); } catch (err) { console.warn(err); }
+      }
+    }
+    if (reqs.length) await loadPerms();
+    return out;
+  }
+  async function loadRivalData() {
+    if (isLeader()) {
+      let sent = { ok: 0, failed: 0 };
+      try { sent = await pushRivalRequests(); } catch (e) { console.warn('pedidos dos rivais', e); }
+      try {
+        const { live, savedAt } = await syncRivalCache();
+        return { data: live, meta: { leader: true, live: true, synced_at: savedAt, saveFailed: !savedAt, sent } };
+      } catch (e) {
+        console.warn('banco do INFERNUM', e);
+        const c = await api.rivalCache().catch(() => null);
+        return { data: c?.data || null, meta: { leader: true, live: false, synced_at: c?.synced_at || null, sent } };
+      }
+    }
+    try {
+      const c = await api.rivalCache();
+      return { data: c?.data || null, meta: { synced_at: c?.synced_at || null, synced_by: c?.synced_by || null } };
+    } catch (e) { console.warn('cópia dos rivais', e); return { data: null, meta: { noSql: true } }; }
+  }
   const RIV_STATS = { avg: 'Média', median: 'Mediana', top10: 'Média do Top 10' };
   const RIV_BANDS = [[0, 4000, 'até 3.999'], [4000, 6000, '4.000–5.999'], [6000, 8000, '6.000–7.999'], [8000, 10000, '8.000–9.999'], [10000, 12000, '10.000–11.999'], [12000, Infinity, '12.000+']];
 
@@ -8729,17 +8826,39 @@
 
   async function viewRivals(keepScroll) {
     if (!can('rivals_view')) { location.hash = '#/'; return; }
-    if (!keepScroll || !RIV_DATA) { loading(); RIV_DATA = await api.rivals().catch(() => null); }
+    let fresh = false;
+    if (!keepScroll || !RIV_DATA) {
+      loading();
+      const r = await loadRivalData();
+      RIV_DATA = r.data; RIV_META = r.meta; fresh = true;
+    }
     const y = keepScroll ? scrollY : 0;
     const data = RIV_DATA;
+    const M2 = RIV_META || {};
+    const whenSync = M2.synced_at ? new Date(M2.synced_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : null;
+    if (fresh && M2.sent?.ok) toast(`📤 ${M2.sent.ok === 1 ? 'Pedido dos oficiais enviado' : `${M2.sent.ok} pedidos dos oficiais enviados`} ao banco do INFERNUM`);
+    if (fresh && M2.sent?.failed) toast(`${M2.sent.failed === 1 ? 'Um pedido não pôde ser enviado' : `${M2.sent.failed} pedidos não puderam ser enviados`}. Veja em Configurações → Solicitações.`, true);
+    // Pedidos deste oficial ainda aguardando o líder
+    const myWaiting = !isLeader() ? perms.requests.filter((r) => r.status === 'pending' && /RivalScan$/.test(r.method) && r.requested_by === state.user.id) : [];
+    const syncNote = M2.leader
+      ? (M2.live ? `<p class="rv-sync small">🔄 Dados atualizados agora do banco do INFERNUM${M2.saveFailed ? ' · ⚠️ não foi possível guardar a cópia para os oficiais (rode o supabase/rivais_autorizacao.sql)' : ' e copiados para os oficiais'}.</p>`
+        : `<p class="rv-sync small warn">⚠️ Não foi possível falar com o banco do INFERNUM agora.${whenSync ? ` Mostrando a cópia de ${whenSync}.` : ''}</p>`)
+      : `<p class="rv-sync small">🔒 Cópia guardada no nosso banco${whenSync ? `, atualizada em <b>${whenSync}</b>` : ''}. Ela é atualizada quando o líder abre esta página.${can('rivals_import') ? ' Importar e apagar leituras vira um pedido para o líder autorizar.' : ''}</p>`;
+    const waitHtml = myWaiting.length ? `<div class="card rv-wait"><b>⏳ Aguardando o líder (${myWaiting.length})</b><ul class="plain-list small">${myWaiting.map((r) => `<li>${esc(r.summary)} <span class="muted">· pedido em ${esc(new Date(r.requested_at).toLocaleDateString('pt-BR'))}</span></li>`).join('')}</ul></div>` : '';
     const head = `<div class="page-head"><h1>Clãs rivais</h1>
       ${can('panel_view') ? '<a class="btn ghost" href="#/estatisticas">📊 Estatísticas do clã</a>' : ''}
-      ${can('rivals_import') ? '<button class="btn primary" id="rv-import">📥 Importar planilha</button><input type="file" id="rv-file" accept=".xlsx" hidden>' : ''}</div>`;
+      ${can('rivals_import') ? `<button class="btn primary" id="rv-import" title="${isLeader() ? 'Envia direto ao banco do INFERNUM' : 'Vira um pedido para o líder autorizar'}">📥 Importar planilha</button><input type="file" id="rv-file" accept=".xlsx" hidden>` : ''}</div>
+      ${syncNote}${waitHtml}`;
     const bind = () => {
       $('#rv-import')?.addEventListener('click', () => $('#rv-file').click());
       $('#rv-file')?.addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openScoutImport(f, () => viewRivals()); });
     };
-    if (!data) { main.innerHTML = `${head}<div class="card empty">Não foi possível carregar os clãs rivais do banco compartilhado com o INFERNUM. Tente de novo em instantes.</div>`; bind(); return; }
+    if (!data) {
+      main.innerHTML = `${head}<div class="card empty">${M2.noSql ? 'A cópia dos clãs rivais ainda não foi ativada (o líder precisa rodar o supabase/rivais_autorizacao.sql).'
+        : M2.leader ? 'Não foi possível carregar os clãs rivais do banco compartilhado com o INFERNUM. Tente de novo em instantes.'
+          : 'Os clãs rivais aparecem aqui depois que o líder abrir esta página pela primeira vez.'}</div>`;
+      bind(); return;
+    }
     if (!data.scans.length) {
       main.innerHTML = `${head}<div class="card empty">Nenhum clã mapeado ainda.${can('rivals_import') ? ' Use <b>📥 Importar planilha</b> para enviar o arquivo .xlsx do Scout (colunas Clã, Nº do clã, Personagem, os 5 atributos e Observação).' : ''}</div>`;
       bind(); return;
@@ -8931,8 +9050,11 @@
     main.querySelectorAll('[data-rv-attr]').forEach((b) => b.addEventListener('click', () => { RIV.attr = b.dataset.rvAttr; viewRivals(true); }));
     main.querySelectorAll('[data-rv-del]').forEach((b) => b.addEventListener('click', async () => {
       const sc = data.scans.find((x) => x.id === Number(b.dataset.rvDel));
-      if (!(await confirmDialog(`Apagar a leitura de ${sc.clan_name} do dia ${dmyS(sc.scanned_on)}? Os jogadores dessa leitura também serão apagados.`, 'Apagar'))) return;
-      try { await api.deleteRivalScan(sc.id); toast('Leitura apagada'); await viewRivals(); } catch (err) { fail(err); }
+      if (!(await confirmDialog(`Apagar a leitura de ${sc.clan_name} do dia ${dmyS(sc.scanned_on)}? Os jogadores dessa leitura também serão apagados${isLeader() ? '' : ' (o pedido vai para o líder autorizar)'}.`, isLeader() ? 'Apagar' : 'Pedir ao líder'))) return;
+      try { await api.deleteRivalScan(sc.id); toast('Leitura apagada'); await viewRivals(); } catch (err) {
+        fail(err);
+        if (err instanceof PendingApproval) { await loadPerms(); await viewRivals(true); }
+      }
     }));
     if (keepScroll) window.scrollTo(0, y);
   }
@@ -10104,7 +10226,8 @@
       can('attendance') ? api.events(true).catch(() => []) : [],
     ]);
     state.bellUp = up || []; state.bellPast = past || [];
-    await Promise.all([loadPilotage(), loadNotices(), loadTeamExits(), loadCodenames()]);
+    await Promise.all([loadPilotage(), loadNotices(), loadTeamExits(), loadCodenames(),
+      isLeader() ? api.rivalCacheInfo().then((r) => { state.rivalSync = r; }).catch(() => { state.rivalSync = undefined; }) : null]);
     state.bellReady = true; // a partir daqui o histórico do sininho pode comparar as pendências
   }
   let bellTimer = null;
@@ -10211,6 +10334,14 @@
       if (isLeader()) {
         const n = pendingRequests().length;
         if (n) lead.push({ icon: '⚙️', text: `${plural(n, 'solicitação', 'solicitações')} dos oficiais`, href: '#/config' });
+        // Clãs rivais: pedidos de envio ao INFERNUM e cópia local desatualizada (mais de 7 dias)
+        const rv = pendingRequests().filter((r) => /RivalScan$/.test(r.method)).length;
+        if (rv) lead.push({ icon: '📤', text: `${plural(rv, 'envio', 'envios')} ao banco de rivais aguardando você`, sub: 'Abra Clãs rivais para enviar (ou aprove em Configurações)', href: '#/rivais' });
+        const rs = state.rivalSync;
+        if (rs !== undefined) {
+          const days = rs?.synced_at ? Math.floor((Date.now() - Date.parse(rs.synced_at)) / 86400000) : null;
+          if (days === null || days >= 7) lead.push({ icon: '🛡️', text: 'Atualizar os clãs rivais', sub: days === null ? 'A cópia para os oficiais ainda não foi criada' : `Última atualização há ${days} dias`, href: '#/rivais' });
+        }
       } else {
         const last = reqSeen();
         perms.requests.filter((r) => r.requested_by === me && r.status !== 'pending' && r.decided_at && r.decided_at > last).forEach((r) => {
