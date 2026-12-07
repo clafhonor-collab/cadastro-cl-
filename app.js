@@ -1522,7 +1522,7 @@
         if (!isMember()) throw new Error('Só membros do clã');
         const me = state.user.id; const today = localDay();
         const active = (id) => ACTIVE_ROLES.includes(profile(id)?.role);
-        const wanted = db.pilotWanted.filter((w) => active(w.account_id) && ((w.status === 'open' && w.ends_on >= today) || (w.account_id === me && Date.parse(w.created_at) > Date.now() - 60 * 86400000)))
+        const wanted = db.pilotWanted.filter((w) => active(w.account_id) && ((w.status === 'open' && (!w.ends_on || w.ends_on >= today)) || (w.account_id === me && Date.parse(w.created_at) > Date.now() - 60 * 86400000)))
           .sort((a, b) => a.starts_on.localeCompare(b.starts_on) || a.id - b.id)
           .map((w) => ({ ...w, account_name: displayName(profile(w.account_id)), account_class: profile(w.account_id)?.char_class || null, mine: w.account_id === me,
             chosen_pilot: w.account_id === me ? w.chosen_pilot : null,
@@ -1539,13 +1539,14 @@
       async savePilotWanted(id, starts, ends, note) {
         const me = state.user.id; const today = localDay();
         if (profile(me)?.pilot_only) throw new Error('Membro piloto não tem conta própria para ser pilotada');
-        if (!starts || !ends) throw new Error('Informe o período');
+        if (!starts) throw new Error('Informe a data de início');
         if (starts < today) throw new Error('O período não pode começar no passado');
-        if (ends < starts) throw new Error('A data final precisa ser depois da inicial');
-        if ((Date.parse(ends) - Date.parse(starts)) / 86400000 > 90) throw new Error('O período pode ter no máximo 90 dias');
+        ends = ends || null; // sem data final = em aberto
+        if (ends && ends < starts) throw new Error('A data final precisa ser depois da inicial');
+        if (ends && (Date.parse(ends) - Date.parse(starts)) / 86400000 > 90) throw new Error('O período pode ter no máximo 90 dias (ou deixe a data final em aberto)');
         const n = String(note || '').trim().slice(0, 300) || null; const now = new Date().toISOString();
         if (!id) {
-          if (db.pilotWanted.some((w) => w.account_id === me && w.status === 'open' && w.ends_on >= today)) throw new Error('Você já tem um anúncio aberto. Edite ou cancele o atual.');
+          if (db.pilotWanted.some((w) => w.account_id === me && w.status === 'open' && (!w.ends_on || w.ends_on >= today))) throw new Error('Você já tem um anúncio aberto. Edite ou cancele o atual.');
           const nid = db.nextId++;
           db.pilotWanted.push({ id: nid, account_id: me, starts_on: starts, ends_on: ends, note: n, status: 'open', chosen_pilot: null, created_at: now, updated_at: now });
           return nid;
@@ -1568,7 +1569,7 @@
         if (!on) { db.pilotWantedOffers = db.pilotWantedOffers.filter((o) => !(o.wanted_id === id && o.pilot_id === me && o.status === 'pending')); return; }
         if (!isPilot(profile(me))) throw new Error('Só pilotos podem se oferecer. Marque "Também sou piloto" em Editar perfil.');
         const w = db.pilotWanted.find((x) => x.id === id);
-        if (!w || w.status !== 'open' || w.ends_on < localDay()) throw new Error('Este anúncio não está mais aberto');
+        if (!w || w.status !== 'open' || (w.ends_on && w.ends_on < localDay())) throw new Error('Este anúncio não está mais aberto');
         if (w.account_id === me) throw new Error('Este anúncio é seu');
         if (db.pilots.some((x) => x.account_id === w.account_id && x.pilot_id === me && x.status === 'approved')) throw new Error('Você já pilota esta conta');
         db.pilotWantedOffers = db.pilotWantedOffers.filter((o) => !(o.wanted_id === id && o.pilot_id === me));
@@ -1583,7 +1584,7 @@
         if (o.status !== 'pending') throw new Error('Esta oferta não está mais disponível');
         const now = new Date().toISOString();
         db.pilots = db.pilots.filter((x) => !(x.account_id === w.account_id && x.pilot_id === o.pilot_id));
-        db.pilots.push({ account_id: w.account_id, pilot_id: o.pilot_id, status: 'approved', reason: `Preciso de piloto: ${w.starts_on.slice(8)}/${w.starts_on.slice(5, 7)} a ${w.ends_on.slice(8)}/${w.ends_on.slice(5, 7)}`, requested_at: now, decided_at: now, decided_by: w.account_id });
+        db.pilots.push({ account_id: w.account_id, pilot_id: o.pilot_id, status: 'approved', reason: w.ends_on ? `Preciso de piloto: ${w.starts_on.slice(8)}/${w.starts_on.slice(5, 7)} a ${w.ends_on.slice(8)}/${w.ends_on.slice(5, 7)}` : `Preciso de piloto: a partir de ${w.starts_on.slice(8)}/${w.starts_on.slice(5, 7)}, sem data para terminar`, requested_at: now, decided_at: now, decided_by: w.account_id });
         Object.assign(w, { status: 'filled', chosen_pilot: o.pilot_id, updated_at: now });
         db.pilotWantedOffers.forEach((x) => { if (x.wanted_id === w.id && x.status === 'pending') Object.assign(x, { status: x.id === o.id ? 'accepted' : 'declined', decided_at: now }); });
       },
@@ -9328,7 +9329,7 @@
     const pgOffers = (state.pilotage?.offers || []).filter((o) => (o.status || 'approved') === 'approved' && o.active && o.pilot_id !== myId);
     const myPilotOffer = (state.pilotage?.offers || []).find((o) => o.pilot_id === myId);
     const wantedOthers = state.pilotWanted ? pwOpenOthers() : [];
-    const myWanted = (state.pilotWanted?.wanted || []).find((w) => w.mine && w.status === 'open' && w.ends_on >= localDay());
+    const myWanted = (state.pilotWanted?.wanted || []).find((w) => w.mine && w.status === 'open' && pwLive(w));
     const openOut = (state.pilotage?.requests || []).filter((r) => r.pilot_id !== myId && (r.requested_by === myId || r.account_id === myId) && r.status === 'pending');
     const flyingMe = new Set(approvedPilotIds(myId));
     const pgTag = (t) => `<span class="sv-cat sv-cat-pilot">${t}</span>`;
@@ -9552,11 +9553,7 @@
         </div>
         ${canWant ? `<div class="svf svf-pw" hidden>
           <p class="muted small" style="margin:0">Vai viajar ou ficar um tempo sem jogar? Os pilotos do clã veem o anúncio, recebem o aviso no sininho e se oferecem. Você escolhe quem vai pilotar a sua conta (${esc(displayName(me))}). Este anúncio aparece na hora, sem aprovação.</p>
-          <div class="row pw-dates">
-            <div class="field"><label for="svw-start">De</label><input type="date" id="svw-start" required min="${today}" max="${max}"></div>
-            <div class="field"><label for="svw-end">Até</label><input type="date" id="svw-end" required min="${today}"></div>
-          </div>
-          <span class="muted small" id="svw-len"></span>
+          ${pwDateFields('svw')}
           <div class="field"><label for="svw-note">Recado <span class="muted small">(opcional)</span></label>
             <textarea id="svw-note" rows="3" maxlength="300" placeholder="Ex.: vou viajar, preciso de alguém para as Guerras e a Vigília à noite."></textarea></div>
         </div>` : ''}
@@ -9566,13 +9563,14 @@
       const desc = $('#sv-desc', d);
       const upd = () => { $('#sv-desc-n', d).textContent = `${desc.value.trim().length} de 600 caracteres (mínimo 10)`; };
       desc.addEventListener('input', upd); upd();
+      const dates = $('.svf-pw', d) ? bindPwDates(d, 'svw') : null;
       // Muda o layout conforme o tipo: "Preciso de piloto" tem datas e recado
       const setMode = () => {
         const pw = sel.value === 'pw';
         d.querySelectorAll('.svf-svc input, .svf-svc textarea').forEach((el) => { el.disabled = pw; });
         $('.svf-svc', d).hidden = pw;
         const box = $('.svf-pw', d);
-        if (box) { box.hidden = !pw; box.querySelectorAll('input, textarea').forEach((el) => { el.disabled = !pw; }); }
+        if (box) { box.hidden = !pw; box.querySelectorAll('input, textarea').forEach((el) => { el.disabled = !pw; }); dates.refresh(); }
         $('#sv-submit', d).textContent = pw ? 'Publicar anúncio' : ad ? 'Salvar' : 'Publicar';
         $('h2', d).textContent = pw ? '🆘 Preciso de piloto' : ad ? 'Editar anúncio' : 'Publicar anúncio';
       };
@@ -9586,25 +9584,16 @@
         }
         setMode();
       });
-      const st = $('#svw-start', d); const en = $('#svw-end', d);
-      if (st) {
-        const updW = () => {
-          if (st.value) en.min = st.value;
-          const n = st.value && en.value ? Math.round((Date.parse(en.value) - Date.parse(st.value)) / 86400000) + 1 : 0;
-          $('#svw-len', d).textContent = n > 0 ? `${plural(n, 'dia', 'dias')} de pilotagem${n > 91 ? ' · máximo de 90 dias' : ''}` : '';
-        };
-        st.addEventListener('change', () => { if (en.value && en.value < st.value) en.value = st.value; updW(); });
-        en.addEventListener('change', updW);
-      }
       $('#sv-form', d).addEventListener('submit', async (e) => {
         e.preventDefault();
         if (!validateForm(e.target)) return;
         const btn = $('#sv-submit', d);
         if (sel.value === 'pw') {
-          if (en.value < st.value) { toast('A data final precisa ser depois da inicial', true); return; }
-          if ((Date.parse(en.value) - Date.parse(st.value)) / 86400000 > 90) { toast('O período pode ter no máximo 90 dias', true); return; }
+          const bad = dates.check();
+          if (bad) { toast(bad, true); return; }
+          const [from, to] = dates.values();
           btn.disabled = true;
-          try { await api.savePilotWanted(null, st.value, en.value, $('#svw-note', d).value.trim()); dlg.close(); await after('pw'); }
+          try { await api.savePilotWanted(null, from, to, $('#svw-note', d).value.trim()); dlg.close(); await after('pw'); }
           catch (err) { fail(err); btn.disabled = false; }
           return;
         }
@@ -9674,11 +9663,51 @@
   }
   // "Preciso de piloto": datas e período
   const pwDM = (ymd) => `${ymd.slice(8, 10)}/${ymd.slice(5, 7)}`;
-  const pwDays = (w) => Math.round((Date.parse(w.ends_on) - Date.parse(w.starts_on)) / 86400000) + 1;
-  const pwPeriod = (w) => `${pwDM(w.starts_on)} a ${pwDM(w.ends_on)} · ${plural(pwDays(w), 'dia', 'dias')}`;
+  const pwDays = (w) => (w.ends_on ? Math.round((Date.parse(w.ends_on) - Date.parse(w.starts_on)) / 86400000) + 1 : null);
+  // Sem data final = em aberto (por tempo indeterminado)
+  const pwPeriod = (w) => (w.ends_on ? `${pwDM(w.starts_on)} a ${pwDM(w.ends_on)} · ${plural(pwDays(w), 'dia', 'dias')}`
+    : `a partir de ${pwDM(w.starts_on)} · sem data para terminar`);
+  const pwLive = (w) => !w.ends_on || w.ends_on >= localDay();
+  // Campos de data do "Preciso de piloto" (De / Até / Deixar em aberto), usados nos dois formulários
+  function pwDateFields(px, w = null) {
+    const today = localDay();
+    const max = new Date(Date.parse(today) + 120 * 86400000).toISOString().slice(0, 10);
+    const open = !!w && !w.ends_on;
+    return `<div class="row pw-dates">
+        <div class="field"><label for="${px}-start">De</label><input type="date" id="${px}-start" required min="${today}" max="${max}" value="${esc(w?.starts_on || '')}"></div>
+        <div class="field"><label for="${px}-end">Até</label><input type="date" id="${px}-end" ${open ? 'disabled' : 'required'} min="${today}" value="${esc(w?.ends_on || '')}"></div>
+      </div>
+      <label class="check-line pw-open"><input type="checkbox" id="${px}-open" ${open ? 'checked' : ''}> <span>Deixar em aberto (sem data para terminar)</span></label>
+      <span class="muted small" id="${px}-len"></span>`;
+  }
+  function bindPwDates(d, px) {
+    const st = $(`#${px}-start`, d); const en = $(`#${px}-end`, d); const op = $(`#${px}-open`, d);
+    const days = () => (st.value && en.value ? Math.round((Date.parse(en.value) - Date.parse(st.value)) / 86400000) + 1 : 0);
+    const refresh = () => {
+      const open = op.checked;
+      en.disabled = open || op.disabled; en.required = !open;
+      en.closest('.field').classList.toggle('is-off', open);
+      if (st.value) en.min = st.value;
+      const n = days();
+      $(`#${px}-len`, d).textContent = open
+        ? `${st.value ? `A partir de ${pwDM(st.value)}, ` : ''}por tempo indeterminado: o anúncio fica aberto até você cancelar ou escolher um piloto.`
+        : n > 0 ? `${plural(n, 'dia', 'dias')} de pilotagem${n > 91 ? ' · máximo de 90 dias (ou marque “Deixar em aberto”)' : ''}` : '';
+    };
+    st.addEventListener('change', () => { if (en.value && en.value < st.value) en.value = st.value; refresh(); });
+    en.addEventListener('change', refresh);
+    op.addEventListener('change', () => { if (op.checked) en.value = ''; refresh(); if (!op.checked) en.focus(); });
+    refresh();
+    return {
+      refresh,
+      // Mensagem de erro (ou null se estiver tudo certo)
+      check: () => (op.checked ? null : en.value < st.value ? 'A data final precisa ser depois da inicial'
+        : days() > 91 ? 'O período pode ter no máximo 90 dias (ou marque “Deixar em aberto”)' : null),
+      values: () => [st.value, op.checked ? null : en.value],
+    };
+  }
   const pwWhen = (w) => { const t = localDay(); return w.starts_on > t ? `começa em ${plural(Math.round((Date.parse(w.starts_on) - Date.parse(t)) / 86400000), 'dia', 'dias')}` : 'em andamento'; };
   // Anúncios abertos de outros membros (os pilotos podem se oferecer)
-  const pwOpenOthers = () => (state.pilotWanted?.wanted || []).filter((w) => !w.mine && w.status === 'open' && w.ends_on >= localDay());
+  const pwOpenOthers = () => (state.pilotWanted?.wanted || []).filter((w) => !w.mine && w.status === 'open' && pwLive(w));
   // Pedidos de pilotagem esperando a minha resposta (sou o piloto)
   const pilotageInbox = () => (state.pilotage?.requests || []).filter((r) => r.pilot_id === state.user?.id && r.status === 'pending');
   // Anúncios esperando a aprovação da staff (líder e oficiais com a permissão "Gerenciar pilotos de contas")
@@ -9791,8 +9820,8 @@
     const PW = state.pilotWanted;
     const today = localDay();
     const myWanted = PW ? PW.wanted.filter((w) => w.mine) : [];
-    const myOpen = myWanted.find((w) => w.status === 'open' && w.ends_on >= today);
-    const myFilled = myWanted.filter((w) => w.status === 'filled' && w.ends_on >= today);
+    const myOpen = myWanted.find((w) => w.status === 'open' && pwLive(w));
+    const myFilled = myWanted.filter((w) => w.status === 'filled' && pwLive(w));
     const offersOf = (id) => (PW?.offers || []).filter((o) => o.wanted_id === id);
     const othersWanted = PW ? pwOpenOthers() : [];
     const pwOfferRow = (o) => `<div class="pilot-row pg-req">
@@ -10081,35 +10110,23 @@
   }
 
   function openPilotWantedForm(w, after) {
-    const today = localDay();
-    const max = new Date(Date.parse(today) + 120 * 86400000).toISOString().slice(0, 10);
     openDialog(`<form class="stack" id="pw-form" novalidate>
         <h2>${w ? 'Editar anúncio' : '📣 Preciso de piloto'}</h2>
         <p class="muted small" style="margin:0">Os pilotos do clã veem o seu anúncio, recebem o aviso no sininho e se oferecem. Você escolhe quem vai pilotar a sua conta (${esc(displayName(state.me))}).</p>
-        <div class="row pw-dates">
-          <div class="field"><label for="pw-start">De</label><input type="date" id="pw-start" required min="${today}" max="${max}" value="${esc(w?.starts_on || '')}"></div>
-          <div class="field"><label for="pw-end">Até</label><input type="date" id="pw-end" required min="${today}" value="${esc(w?.ends_on || '')}"></div>
-        </div>
-        <span class="muted small" id="pw-len"></span>
+        ${pwDateFields('pw', w)}
         <div class="field"><label for="pw-note">Recado <span class="muted small">(opcional)</span></label>
           <textarea id="pw-note" rows="3" maxlength="300" placeholder="Ex.: vou viajar, preciso de alguém para as Guerras e a Vigília à noite.">${esc(w?.note || '')}</textarea></div>
         <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">${w ? 'Salvar' : 'Publicar anúncio'}</button></div>
       </form>`, (d) => {
-      const st = $('#pw-start', d); const en = $('#pw-end', d);
-      const upd = () => {
-        if (st.value) en.min = st.value;
-        const n = st.value && en.value ? Math.round((Date.parse(en.value) - Date.parse(st.value)) / 86400000) + 1 : 0;
-        $('#pw-len', d).textContent = n > 0 ? `${plural(n, 'dia', 'dias')} de pilotagem${n > 91 ? ' · máximo de 90 dias' : ''}` : '';
-      };
-      st.addEventListener('change', () => { if (en.value && en.value < st.value) en.value = st.value; upd(); });
-      en.addEventListener('change', upd); upd();
+      const dates = bindPwDates(d, 'pw');
       $('#pw-form', d).addEventListener('submit', async (e) => {
         e.preventDefault();
         if (!validateForm(e.target)) return;
-        if (en.value < st.value) { toast('A data final precisa ser depois da inicial', true); return; }
-        if ((Date.parse(en.value) - Date.parse(st.value)) / 86400000 > 90) { toast('O período pode ter no máximo 90 dias', true); return; }
+        const bad = dates.check();
+        if (bad) { toast(bad, true); return; }
+        const [from, to] = dates.values();
         const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
-        try { await api.savePilotWanted(w?.id || null, st.value, en.value, $('#pw-note', d).value.trim()); dlg.close(); await after(); }
+        try { await api.savePilotWanted(w?.id || null, from, to, $('#pw-note', d).value.trim()); dlg.close(); await after(); }
         catch (err) { fail(err); btn.disabled = false; }
       });
     });
@@ -11012,7 +11029,7 @@
           if (fresh.length) mine.push({ icon: '🆘', text: fresh.length === 1 ? `<b>${esc(fresh[0].account_name)}</b> precisa de piloto` : `${fresh.length} membros precisando de piloto`, sub: fresh.length === 1 ? esc(pwPeriod(fresh[0])) : 'Veja na Pilotagem', href: '#/pilotagem' });
         }
         const t = localDay();
-        PWB.wanted.filter((w) => w.mine && w.status === 'filled' && w.chosen_pilot && w.ends_on < t
+        PWB.wanted.filter((w) => w.mine && w.status === 'filled' && w.chosen_pilot && w.ends_on && w.ends_on < t
           && Date.parse(t) - Date.parse(w.ends_on) <= 7 * 86400000 && approvedPilotIds(me).includes(w.chosen_pilot)).forEach((w) => {
           mine.push({ icon: '⏰', text: `Terminou o período de pilotagem com <b>${esc(w.chosen_pilot_name || 'o piloto')}</b>`, sub: 'Se não precisar mais, tire o piloto em Meu perfil → Pilotos', href: '#/perfil' });
         });

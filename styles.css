@@ -1974,3 +1974,7 @@ fieldset.invalid { border-color: #ef4444; }
 .svf { display: flex; flex-direction: column; gap: 12px; }
 .svf[hidden] { display: none; }
 .sv-empty-q { margin-top: 8px; }
+
+/* ---------- "Preciso de piloto": deixar a data final em aberto ---------- */
+.pw-open { margin-top: -4px; }
+.pw-dates .field.is-off { opacity: .45; }
