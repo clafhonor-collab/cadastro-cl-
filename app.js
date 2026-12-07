@@ -265,6 +265,12 @@
       async powerOverview(id) { return ok(await sb.rpc('power_overview', { p_user: id })); },
       async myPhone() { return ok(await sb.from('member_contacts').select('phone').eq('user_id', state.user.id).maybeSingle())?.phone ?? ''; },
       async contacts() { return ok(await sb.from('member_contacts').select('user_id, phone')); },
+      // Codinomes (só líder e oficiais leem e escrevem: supabase/codinomes.sql)
+      async codenames() { return ok(await sb.from('member_codenames').select('user_id, codename')) || []; },
+      async setCodename(userId, name) {
+        if (!name) { ok(await sb.from('member_codenames').delete().eq('user_id', userId)); return; }
+        ok(await sb.from('member_codenames').upsert({ user_id: userId, codename: name, updated_by: state.user.id, updated_at: new Date().toISOString() }));
+      },
       async syncProfile() { ok(await sb.rpc('sync_google_profile')); },
       async eventTypes() { return ok(await sb.from('event_types').select('*').eq('active', true).order('sort_order').order('name')); },
       async profileHistory() { return ok(await sb.from('profile_history').select('*').order('changed_at', { ascending: false }).limit(5000)); },
@@ -597,6 +603,7 @@
         { id: 'm1', google_name: '', game_name: 'Ceifador', role: 'member', managed: true, created_at: day(-30, 20), ...randomBuild() },
       ],
       contacts: [{ user_id: 'u1', phone: '(11) 98765-4321' }, { user_id: 'u3', phone: '(21) 99876-5432' }, { user_id: 'p1', phone: '+55 21 99876-5432' }],
+      codenames: [{ user_id: 'u3', codename: 'Sombrinha' }, { user_id: 'u4', codename: 'Tanque do Rito' }],
       events: [
         { id: 1, title: 'Guerra das Sombras', description: 'Todos online 15 min antes. Tragam poções!', starts_at: day(1, 20, 30), team_format: 'guerra', team_count: 10, rsvp_close_minutes: 120, teams_locked: true },
         { id: 2, title: 'Portões Demoníacos', description: '', starts_at: day(2, 21), team_format: null, team_count: 10 },
@@ -1174,6 +1181,13 @@
       },
       async myPhone() { return db.contacts.find((c) => c.user_id === state.user.id)?.phone ?? ''; },
       async contacts() { return db.contacts.map((c) => ({ ...c })); },
+      async codenames() { return isOfficer() ? db.codenames.map((c) => ({ user_id: c.user_id, codename: c.codename })) : []; },
+      async setCodename(userId, name) {
+        if (!isOfficer()) throw new Error('Só líder e oficiais definem codinomes');
+        if (name && db.codenames.some((c) => c.user_id !== userId && norm(c.codename) === norm(name))) throw new Error('duplicate key value violates unique constraint "member_codenames_unique"');
+        db.codenames = db.codenames.filter((c) => c.user_id !== userId);
+        if (name) db.codenames.push({ user_id: userId, codename: name, updated_by: state.user.id, updated_at: new Date().toISOString() });
+      },
       async syncProfile() { /* no modo demonstração não há conta Google */ },
       async eventTypes() { return db.types.filter((t) => t.active).sort((a, b) => a.sort_order - b.sort_order).map((t) => ({ ...t })); },
       // Só na demonstração: permite ver o site como líder, oficial ou membro comum
@@ -2339,6 +2353,53 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { t.className = 'toast'; }, action ? 6500 : 3500);
   }
+  // ---------- Codinomes (só líder e oficiais) ----------
+  const codename = (id) => (isOfficer() && state.codenames?.[id]) || '';
+  const codeTag = (id) => (codename(id) ? ` <span class="codename" title="Codinome (só a liderança vê)">🏷 ${esc(codename(id))}</span>` : '');
+  async function loadCodenames() {
+    if (!state.user || !isOfficer()) { state.codenames = {}; return; }
+    const rows = await api.codenames().catch((e) => { console.warn('codinomes', e); return null; }); // sem o SQL: sem codinomes
+    state.codenames = Object.fromEntries((rows || []).map((r) => [r.user_id, r.codename]));
+  }
+  const codenameErr = (e) => {
+    const m = `${e?.message || ''} ${e?.code || ''} ${e?.details || ''}`;
+    if (/23505|duplicate|unique/i.test(m)) return new Error('Esse codinome já está sendo usado por outro membro.');
+    if (/member_codenames|schema cache|does not exist|PGRST205|42P01/i.test(m)) return new Error('Para usar codinomes, rode o arquivo supabase/codinomes.sql no Supabase.');
+    return e;
+  };
+  function openCodenameDialog(m, after) {
+    const cur = state.codenames?.[m.id] || '';
+    openDialog(`<form id="cn-form" class="stack">
+        <h2>🏷 Codinome</h2>
+        <div class="row" style="gap:10px;align-items:center">${avatar(m)}<div><b>${esc(displayName(m))}</b>${m.game_name && m.google_name ? `<div class="muted small">${esc(m.google_name)}</div>` : ''}</div></div>
+        <div class="field"><label for="cn-name">Codinome</label>
+          <input id="cn-name" maxlength="40" value="${esc(cur)}" placeholder="Ex.: o apelido que o clã usa no Discord" autocomplete="off"></div>
+        <p class="muted small" style="margin:0">🔒 Só líder e oficiais veem o codinome. Ele aparece ao lado do nome e funciona na busca das listas: Membros, presença, Passados e montagem de times.</p>
+        <div class="row end">
+          <button type="button" class="btn ghost" data-close>Cancelar</button>
+          ${cur ? '<button type="button" class="btn ghost danger" id="cn-del">Remover</button>' : ''}
+          <button type="submit" class="btn primary">Salvar</button>
+        </div>
+      </form>`, (d) => {
+      const save = async (raw, btn) => {
+        const n = String(raw || '').trim().replace(/\s+/g, ' ');
+        if (n === cur) { dlg.close(); return; }
+        const other = Object.entries(state.codenames || {}).find(([id, c]) => id !== m.id && norm(c) === norm(n));
+        if (n && other) { toast(`O codinome “${n}” já é de ${displayName(memberById(other[0]) || { game_name: 'outro membro' })}`, true); return; }
+        btn.disabled = true;
+        try {
+          await api.setCodename(m.id, n);
+          dlg.close();
+          toast(n ? `Codinome de ${displayName(m)}: ${n}` : 'Codinome removido');
+          await loadCodenames();
+          await after();
+        } catch (e) { fail(codenameErr(e)); btn.disabled = false; }
+      };
+      $('#cn-form', d).addEventListener('submit', (e) => { e.preventDefault(); save($('#cn-name', d).value, $('button[type=submit]', d)); });
+      $('#cn-del', d)?.addEventListener('click', (e) => save('', e.currentTarget));
+    });
+  }
+
   function fail(err) {
     // Ação que precisa do líder: não é erro, foi enviada para aprovação
     if (err instanceof PendingApproval) {
@@ -3538,7 +3599,8 @@
     $('#btn-new')?.addEventListener('click', () => openEventForm());
 
     // Quem compareceu (presença registrada) — o membro comum só recebe a presença das próprias contas
-    const presentNames = (ev) => (ev.attendance || []).filter((a) => a.present).map((a) => memberById(a.user_id)).filter(Boolean).map(displayName);
+    const presentNames = (ev) => (ev.attendance || []).filter((a) => a.present).map((a) => memberById(a.user_id)).filter(Boolean)
+      .map((m) => `${displayName(m)} ${codename(m.id)}`);
     const matches = (ev, q) => {
       if (!q) return true;
       if (norm(ev.result?.opponent || '').includes(q)) return true;
@@ -3612,7 +3674,7 @@
   // bare = só nome e classe (sem atributos), usado na visão do membro e na opção "Ocultar"
   function chip(p, { draggable = false, removable = false, selected = false, compact = false, bare = false, medals = false } = {}) {
     const mine = p.id === actingId();
-    const who = `${p.name} · ${CLASS[p.build.char_class]?.label || 'sem classe'}`;
+    const who = `${p.name}${codename(p.id) ? ` (🏷 ${codename(p.id)})` : ''} · ${CLASS[p.build.char_class]?.label || 'sem classe'}`;
     // Oficiais e líder veem os 5 atributos (também nos times); a dica (title) repete os nomes completos
     const full = ATTRS.map((a) => `${a.label}: ${fmtNum(p.build[a.key])}`).join('\n');
     const stats = bare ? '' : statsLine(p.build);
@@ -4044,16 +4106,16 @@
         ${nsMode ? `<p class="att-ns-hint small" style="margin:0">🪑 <b>Não escalado:</b> para quem confirmou “Vou” mas ficou fora dos times. Não conta como falta nem como presença.
           ${!recorded && slotOf.size ? 'Quem confirmou e não está em nenhum time já veio marcado assim.' : ''}</p>` : ''}
         <div class="row">
-          <input type="search" id="att-search" placeholder="Buscar membro…" style="flex:1;min-width:160px">
+          <input type="search" id="att-search" placeholder="Buscar nome ou codinome…" style="flex:1;min-width:160px">
           <button type="button" class="btn small ghost" id="att-all" title="Marca todos os membros da lista (com a busca, só os encontrados)">Selecionar todos</button>
           <button type="button" class="btn small ghost" id="att-going">Marcar quem confirmou</button>
           <button type="button" class="btn small ghost" id="att-none">Desmarcar todos</button>
           ${nsMode && slotOf.size ? '<button type="button" class="btn small ghost" id="att-out" title="Quem confirmou “Vou” e não está em nenhum time vira “Não escalado”">🪑 Fora dos times = Não escalado</button>' : ''}
         </div>
         <div class="attend-list">
-          ${members.map((m) => `<label class="attend-row${initialNS(m) ? ' ns' : ''}" data-name="${esc(displayName(m).toLowerCase())} ${esc((m.google_name || '').toLowerCase())}">
+          ${members.map((m) => `<label class="attend-row${initialNS(m) ? ' ns' : ''}" data-name="${esc(displayName(m).toLowerCase())} ${esc((m.google_name || '').toLowerCase())} ${esc(codename(m.id).toLowerCase())}">
             <input type="checkbox" value="${esc(m.id)}" ${initial(m) && !initialNS(m) ? 'checked' : ''}>
-            ${avatar(m)}<span class="name">${esc(displayName(m))}</span>${teamTag(m)}${tag(m)}
+            ${avatar(m)}<span class="name">${esc(displayName(m))}${codeTag(m.id)}</span>${teamTag(m)}${tag(m)}
             ${nsMode ? `<button type="button" class="att-ns" aria-pressed="${initialNS(m)}" title="Confirmou, mas ficou fora dos times (não conta como falta)">🪑 Não escalado</button>` : ''}</label>`).join('')}
         </div>
         <div class="row end">
@@ -4258,7 +4320,7 @@
   // ---------- Painel de montagem de times ----------
 
   // slots = rascunho atual; orig = o que está salvo no banco
-  const T = { ev: null, people: [], slots: new Map(), orig: new Map(), sel: null, sort: 'potency', cls: '' };
+  const T = { ev: null, people: [], slots: new Map(), orig: new Map(), sel: null, sort: 'potency', cls: '', q: '' };
 
   // Alerta: a mesma pessoa controla 2+ contas confirmadas neste evento (dono e/ou piloto)
   function samePilotBanner() {
@@ -4404,6 +4466,7 @@
               </select>
             </div>
           </div>
+          <input type="search" id="pool-q" class="pool-q" placeholder="Buscar nome ou codinome…" value="${esc(T.q)}" autocomplete="off" aria-label="Buscar membro por nome ou codinome">
           <div class="pool-list">
             ${pool.map((p) => chip(p, { draggable: true, selected: T.sel === p.id, medals: true })).join('')
               || `<p class="muted small center">${T.people.length ? 'Todos os confirmados já estão em times.' : 'Ninguém confirmou presença ainda.'}</p>`}
@@ -4837,6 +4900,27 @@
     $('#tower-count')?.addEventListener('change', (e) => changeFormat('rito', Number(e.target.value)));
     $('#pool-sort')?.addEventListener('change', (e) => { T.sort = e.target.value; renderTeams(); });
     $('#pool-class')?.addEventListener('change', (e) => { T.cls = e.target.value; renderTeams(); });
+    // Busca: esconde da lista "Sem time" quem não bate e destaca quem já está em um time (sem redesenhar a página)
+    const applyPoolQ = () => {
+      const q = norm(T.q);
+      main.querySelectorAll('.chip[data-uid]').forEach((c) => {
+        const m = memberById(c.dataset.uid);
+        const p = T.people.find((x) => x.id === c.dataset.uid);
+        const hit = !q || norm(`${p?.name || ''} ${m?.google_name || ''} ${codename(c.dataset.uid)}`).includes(q);
+        if (c.closest('#pool')) c.hidden = !hit;
+        else c.classList.toggle('q-hit', !!q && hit);
+      });
+      // Ninguém na lista "Sem time": avisa se a pessoa está em algum time (destacada) ou não confirmou
+      const list = $('#pool .pool-list');
+      let note = $('#pool-q-note');
+      const visible = list ? [...list.querySelectorAll('.chip[data-uid]')].some((c) => !c.hidden) : true;
+      if (!q || visible) { note?.remove(); return; }
+      if (!note) { note = document.createElement('p'); note.id = 'pool-q-note'; note.className = 'muted small center'; list.prepend(note); }
+      const inTeams = main.querySelectorAll('.chip.q-hit').length;
+      note.textContent = inTeams ? `Ninguém na lista “Sem time”. ${inTeams === 1 ? 'Já está em um time (destacado em dourado).' : `${inTeams} já estão em times (destacados em dourado).`}` : 'Ninguém encontrado entre os confirmados.';
+    };
+    $('#pool-q')?.addEventListener('input', (e) => { T.q = e.target.value; applyPoolQ(); });
+    applyPoolQ();
     $('#btn-copy-teams')?.addEventListener('click', () => copy(teamsText(T.ev, T.people, T.slots), 'Times copiados — é só colar no WhatsApp'));
     $('#btn-clear')?.addEventListener('click', async () => {
       if (!T.slots.size) return;
@@ -6778,7 +6862,7 @@
         <div class="row">
           ${avatar(me, 'xl')}
           <div class="spacer">
-            <div class="me-name">${esc(displayName(me))}${medalsHtml(me.id, 4)}${me.role === 'former' ? ' <span class="badge former-badge">Ex-membro</span>' : ''}</div>
+            <div class="me-name">${esc(displayName(me))}${codeTag(me.id)}${medalsHtml(me.id, 4)}${me.role === 'former' ? ' <span class="badge former-badge">Ex-membro</span>' : ''}</div>
             <div class="muted small">${me.game_name ? `${esc(me.google_name)} · ` : ''}${ROLE_LABEL[me.role]}${me.created_at ? ` · no clã desde ${new Date(me.created_at).toLocaleDateString('pt-BR')}` : ''}${phone ? ` · <a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">📞 ${esc(phone)}</a>` : ''}</div>
             ${po ? `<div class="member-build"><span class="pilot-kind">✈️ Membro piloto</span>${me.pilot_note ? `<span class="muted small">pilota: ${esc(me.pilot_note)}</span>` : ''}</div>`
               : me.char_class ? `<div class="member-build">${classTag(me.char_class)} <span>${esc(CLASS[me.char_class].label)}</span><span class="chip-stats">${statsLine(me)}</span></div>` : ''}
@@ -7404,7 +7488,7 @@
   // Seletor de membros com busca (usado nos pedidos de piloto)
   function memberPickerHtml(list) {
     return `<input type="search" id="pk-search" placeholder="Buscar pelo nome…">
-      <div class="picker">${list.map((m) => `<label class="pick-row" data-name="${esc(`${displayName(m)} ${m.google_name || ''}`.toLowerCase())}">
+      <div class="picker">${list.map((m) => `<label class="pick-row" data-name="${esc(`${displayName(m)} ${m.google_name || ''} ${codename(m.id)}`.toLowerCase())}">
         <input type="radio" name="pk" value="${esc(m.id)}" required> ${avatar(m)}<span>${esc(displayName(m))}</span>${m.char_class ? classTag(m.char_class) : ''}
       </label>`).join('') || '<p class="muted small">Nenhum membro disponível.</p>'}</div>`;
   }
@@ -9254,6 +9338,7 @@
   async function viewMembers() {
     loading();
     state.members = await api.members();
+    await loadCodenames();
     const phones = can('view_phone') ? Object.fromEntries((await api.contacts()).map((c) => [c.user_id, c.phone])) : {};
     state.pilots = await api.pilots().catch(() => state.pilots || []);
     const pilotRequests = can('pilots') ? state.pilots.filter((p) => p.status === 'pending') : [];
@@ -9328,7 +9413,8 @@
       if (!ph) return '';
       return `<a class="phone" href="tel:${esc(ph.replace(/[^\d+]/g, ''))}">📞 ${esc(ph)}</a>`;
     };
-    const searchText = (m) => [displayName(m), m.google_name, ...oldNames(m.id)].join(' ').toLowerCase();
+    const searchText = (m) => [displayName(m), m.google_name, codename(m.id), ...oldNames(m.id)].join(' ').toLowerCase();
+    const cnBtn = (m) => (isOfficer() ? `<button class="btn small ghost" data-codename="${esc(m.id)}" title="${codename(m.id) ? 'Alterar o codinome' : 'Dar um codinome'} (só a liderança vê)">🏷 Codinome</button>` : '');
     // ---------- Possível conta duplicada (mesma pessoa entrando com outro Google ou outro e-mail) ----------
     // Compara com membros ativos e ex-membros: mesmo telefone, mesmo nome do Google ou nick parecido
     const phoneKey = (ph) => { const d = String(ph || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-9) : ''; };
@@ -9374,12 +9460,12 @@
         : `<span class="muted small">${m.pilot_note ? `informou: “${esc(m.pilot_note)}” · ` : ''}ainda sem conta vinculada</span>`}</div>`;
     };
     const row = (m, ctrl) => `<div class="member clickable" data-search="${esc(searchText(m))}" data-profile="${esc(m.id)}" title="Abrir o perfil de ${esc(displayName(m))}">${avatar(m, 'lg')}
-      <div class="name"><a class="member-link" href="#/membro/${encodeURIComponent(m.id)}">${esc(displayName(m))}</a>${medalsHtml(m.id)} ${absTag(m)} ${noteBadge(m)} ${pilotLabel(m)} ${formerly(m)}
+      <div class="name"><a class="member-link" href="#/membro/${encodeURIComponent(m.id)}">${esc(displayName(m))}</a>${codeTag(m.id)}${medalsHtml(m.id)} ${absTag(m)} ${noteBadge(m)} ${pilotLabel(m)} ${formerly(m)}
         <small>${m.managed ? 'conta sem login' : (m.game_name ? esc(m.google_name) : '')} ${phoneLink(m)}</small>
         ${isPilotOnly(m) ? pilotLine(m)
           : m.char_class ? `<div class="member-build">${classTag(m.char_class)} <span>${esc(CLASS[m.char_class].label)}</span><span class="chip-stats">${statsLine(m)}</span></div>` : '<div class="member-build muted small">Classe e atributos não informados</div>'}
         ${m.role === 'pending' && isOfficer() ? dupNote(m) : ''}
-      </div>${m.role !== 'pending' && (canRename(m) || canChangeKind(m) || histBy[m.id]?.length || /<(button|select)/.test(ctrl)) ? '<button type="button" class="btn small ghost member-more" aria-label="Ações" aria-expanded="false" title="Ações">⋯</button>' : ''}${canRename(m) ? `<button class="btn small ghost" data-rename="${esc(m.id)}" title="Editar o nick de ${esc(displayName(m))}">✎ Nick</button>` : ''}${kindBtn(m)}${histBtn(m)}${ctrl}</div>`;
+      </div>${m.role !== 'pending' && (canRename(m) || canChangeKind(m) || histBy[m.id]?.length || isOfficer() || /<(button|select)/.test(ctrl)) ? '<button type="button" class="btn small ghost member-more" aria-label="Ações" aria-expanded="false" title="Ações">⋯</button>' : ''}${canRename(m) ? `<button class="btn small ghost" data-rename="${esc(m.id)}" title="Editar o nick de ${esc(displayName(m))}">✎ Nick</button>` : ''}${cnBtn(m)}${kindBtn(m)}${histBtn(m)}${ctrl}</div>`;
 
     // Seções da página (menu lateral): pendências, estatísticas, membros ativos, só pilotos, ex-membros e aprovações
     const pendCount = leaveRows.length + pilotRequests.length + (isOfficer() ? pending.length : 0);
@@ -9405,7 +9491,7 @@
             ${count != null ? `<span class="m-nav-c${k === 'pend' && count ? ' hot' : ''}">${count}</span>` : ''}<span class="m-nav-hit" hidden></span></button>`).join('')}
         </nav>
         <div class="m-content">
-          <input type="search" id="m-search" class="search" placeholder="Buscar por nome atual ou antigo…" value="${esc(M.q)}">
+          <input type="search" id="m-search" class="search" placeholder="${isOfficer() ? 'Buscar por nome atual, antigo ou codinome…' : 'Buscar por nome atual ou antigo…'}" value="${esc(M.q)}">
           <section class="m-sec" data-sec="pend"${M.sec === 'pend' ? '' : ' hidden'}>
             ${secHead('pend', 'Pedidos para sair do clã, pedidos de piloto e quem aguarda aprovação para entrar.')}
             ${pendCount ? '' : '<div class="card empty">✨ Nenhuma pendência. Tudo em dia!</div>'}
@@ -9532,6 +9618,10 @@
     main.querySelectorAll('[data-rename]').forEach((b) => b.addEventListener('click', () => {
       const m = [...pending, ...activeAll, ...former].find((x) => x.id === b.dataset.rename);
       if (m) openRenameDialog(m, () => viewMembers());
+    }));
+    main.querySelectorAll('[data-codename]').forEach((b) => b.addEventListener('click', () => {
+      const m = state.members.find((x) => x.id === b.dataset.codename);
+      if (m) openCodenameDialog(m, () => viewMembers());
     }));
     main.querySelectorAll('[data-kind]').forEach((b) => b.addEventListener('click', () => {
       const m = [...pending, ...activeAll].find((x) => x.id === b.dataset.kind);
@@ -9977,7 +10067,7 @@
       can('attendance') ? api.events(true).catch(() => []) : [],
     ]);
     state.bellUp = up || []; state.bellPast = past || [];
-    await Promise.all([loadPilotage(), loadNotices(), loadTeamExits()]);
+    await Promise.all([loadPilotage(), loadNotices(), loadTeamExits(), loadCodenames()]);
     state.bellReady = true; // a partir daqui o histórico do sininho pode comparar as pendências
   }
   let bellTimer = null;

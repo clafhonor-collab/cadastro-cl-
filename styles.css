@@ -1879,3 +1879,11 @@ fieldset.invalid { border-color: #ef4444; }
   font-size: .86rem; line-height: 1.45; }
 .dup-warn .member-link { font-weight: 700; }
 .dup-warn .small { margin-top: 4px; }
+
+/* ---------- Codinomes (só liderança) ---------- */
+.codename { display: inline-block; margin-left: 6px; padding: 1px 8px; border: 1px dashed rgba(220, 170, 82, .6); border-radius: 999px;
+  color: var(--gold); font-size: .74rem; font-weight: 600; letter-spacing: .01em; vertical-align: middle; white-space: nowrap; }
+.me-name .codename { font-size: .8rem; font-family: Inter, sans-serif; }
+.pool-q { width: 100%; margin: 6px 0 8px; }
+.chip[hidden] { display: none !important; }
+.chip.q-hit { outline: 2px solid var(--gold); outline-offset: 1px; }
