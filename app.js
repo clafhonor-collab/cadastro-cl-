@@ -9514,7 +9514,10 @@
     ];
     const totalAll = others.length + pgCount;
 
+    const adsTotal = myAdsTotal();
     main.innerHTML = `${head}
+      <p class="small rc-note limit-note">📏 <b>Limite:</b> cada pessoa pode ter até <b>${ADS_MAX} anúncios em Services</b>, somando serviços, anúncio de piloto e “Preciso de piloto”, com <b>1 anúncio por tipo</b>.
+        Você tem <b>${adsTotal} de ${ADS_MAX}</b>${adsTotal >= ADS_MAX ? ': exclua um para publicar outro' : ''}.</p>
       ${pilotCard}
       ${toReview.length ? `<h2 class="sv-h">🛡 Anúncios aguardando aprovação (${toReview.length})</h2>
         <p class="muted small" style="margin:-4px 0 8px">Só a staff vê. O anúncio (ou a edição) só aparece para os membros depois de aprovado.</p>
