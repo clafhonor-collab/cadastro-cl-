@@ -373,6 +373,7 @@ Proteções do próprio site (verificação de segurança de dezembro/2026):
 - **`frame-guard.js`**: o site não abre escondido dentro de outro site (proteção contra clickjacking, já que o GitHub Pages não permite o cabeçalho `X-Frame-Options`).
 - **Nomes sem `<` e `>`** ([`supabase/seguranca_nomes_login.sql`](supabase/seguranca_nomes_login.sql)): nick e nome da conta têm esses caracteres removidos no banco, e o site trata todo texto antes de mostrar.
 - **Login por e-mail** só diz se existe uma conta com aquele e-mail; não mostra mais o nome do dono.
+- **Captcha no login por e-mail** (Cloudflare Turnstile): o quadro "Não sou um robô" aparece ao abrir "Entrar com código por e-mail" e cada código enviado usa uma verificação nova. A **Site Key** fica em `config.js` (`turnstileSiteKey`, pública); a **Secret Key** fica só no Supabase (Authentication → Bot and Abuse Protection → provedor Turnstile). O login com Google não usa captcha. Se trocar de domínio, adicione o novo domínio no widget do Turnstile.
 - **`.gitignore`** bloqueia prints, conversas de WhatsApp, a pasta `Vulnera` e arquivos de chaves.
 
 O que protege os dados são as **regras do banco (RLS)** e as funções, que valem para qualquer consulta, de dentro ou de fora do site:

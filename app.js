@@ -218,8 +218,8 @@
       // Nome do perfil ligado a este e-mail, só parcial (ou null se não existir conta)
       async lookupEmail(email) { return ok(await sb.rpc('login_lookup', { p_email: email })) || null; },
       // create = conta nova (fica aguardando aprovação); name vai para o perfil criado
-      async sendEmailCode(email, create = false, name = null) {
-        ok(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: !!create, ...(create && name ? { data: { name } } : {}) } }));
+      async sendEmailCode(email, create = false, name = null, captchaToken = null) {
+        ok(await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: !!create, ...(create && name ? { data: { name } } : {}), ...(captchaToken ? { captchaToken } : {}) } }));
       },
       async verifyEmailCode(email, token) { ok(await sb.auth.verifyOtp({ email, token, type: 'email' })); },
       signOut() { return sb.auth.signOut(); },
@@ -2748,6 +2748,7 @@
   } catch { /* ignora */ }
   const EMAIL_ERR = (e) => {
     const m = String(e?.message || e || '');
+    if (/captcha/i.test(m)) return 'A verificação anti-robô falhou ou expirou. Confirme o quadro “Não sou um robô” e tente de novo.';
     // Liderança ainda não ativou (SQL não rodado, e-mail desligado no Supabase ou sem envio de e-mails configurado)
     if (/login_lookup|could not find the function|schema cache|email logins? (are )?disabled|provider is disabled|not authorized|error sending|smtp/i.test(m)) return 'O login por e-mail ainda não foi ativado pela liderança. Por enquanto, entre com o Google.';
     if (/signups? not allowed|user not found|not allowed for otp/i.test(m)) return 'Não foi possível entrar com este e-mail. Confira o endereço ou crie uma conta nova.';
@@ -2798,6 +2799,7 @@
             <input id="le-email" type="email" autocomplete="email" inputmode="email" placeholder="voce@exemplo.com">
             <button class="btn primary le-wide" id="le-next" type="submit">Continuar</button>
           </div>
+          <div class="le-captcha" id="le-captcha" aria-label="Verificação anti-robô"></div>
           <div class="le-step" data-step="found" hidden>
             <p class="le-who">✅ Encontramos uma conta do clã com este e-mail.</p>
             <p class="muted small" style="margin:0 0 10px;text-align:center">Vamos enviar um código para <b class="le-to"></b>.</p>
@@ -2850,10 +2852,30 @@
     const step = (name) => {
       form.querySelectorAll('.le-step').forEach((x) => { x.hidden = x.dataset.step !== name; });
       form.querySelectorAll('.le-to').forEach((x) => { x.textContent = email; });
+      $('#le-captcha').hidden = name === 'code';
       msg('');
       if (FOCUS[name]) $(FOCUS[name]).focus();
     };
-    $('#btn-email-login').addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) $('#le-email').focus(); });
+    // Captcha (Cloudflare Turnstile): o Supabase exige no envio do código por e-mail. O login com Google não usa.
+    const capOn = !!CFG.turnstileSiteKey && !DEMO;
+    let capToken = ''; let capId = null; let capWait = [];
+    const capSet = (t) => { capToken = t || ''; if (capToken) { capWait.forEach((f) => f(capToken)); capWait = []; } };
+    const mountCaptcha = async () => {
+      if (!capOn || capId !== null) return;
+      try {
+        await loadTurnstile();
+        capId = window.turnstile.render('#le-captcha', {
+          sitekey: CFG.turnstileSiteKey, language: 'pt-br', theme: 'dark', size: 'flexible', action: 'email-login',
+          callback: capSet, 'expired-callback': () => capSet(''), 'error-callback': () => { capSet(''); },
+        });
+      } catch (e) { console.warn('captcha', e); msg('A verificação anti-robô não carregou. Recarregue a página ou entre com o Google.'); }
+    };
+    const getCaptcha = () => (capToken ? Promise.resolve(capToken) : new Promise((resolve) => {
+      capWait.push(resolve);
+      setTimeout(() => resolve(''), 20000);
+    }));
+    const resetCaptcha = () => { capToken = ''; if (capId !== null) { try { window.turnstile.reset(capId); } catch { /* ignora */ } } };
+    $('#btn-email-login').addEventListener('click', () => { form.hidden = !form.hidden; if (!form.hidden) { $('#le-email').focus(); mountCaptcha(); } });
     // 1) E-mail → procura a conta
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2869,10 +2891,19 @@
     const send = async (btn, create, name) => {
       btn.disabled = true; msg('');
       try {
+        let token = null;
+        if (capOn) {
+          if (!capToken) msg('Verificando que você não é um robô…', false);
+          token = await getCaptcha();
+          if (!token) { msg('Confirme a verificação anti-robô (o quadro acima) e tente de novo.'); return; }
+        }
         try { sessionStorage.setItem('after-login', location.hash); } catch { /* ignora */ }
-        await api.sendEmailCode(email, create, name);
+        await api.sendEmailCode(email, create, name, token);
         step('code');
-      } catch (err) { msg(EMAIL_ERR(err)); } finally { btn.disabled = false; }
+      } catch (err) { msg(EMAIL_ERR(err)); } finally {
+        btn.disabled = false;
+        if (capOn) resetCaptcha(); // cada código enviado usa uma verificação nova
+      }
     };
     // 2a) Conta encontrada → confirma e envia o código
     $('#le-confirm').addEventListener('click', (e) => send(e.currentTarget, false));
@@ -2894,6 +2925,17 @@
     $('#le-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); verify(); } });
     if (CFG.googleClientId && !DEMO) mountGoogleButton();
   }
+
+  let tsLoading = null;
+  const loadTurnstile = () => (tsLoading ||= new Promise((resolve, reject) => {
+    if (window.turnstile) { resolve(); return; }
+    const s = document.createElement('script');
+    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => { tsLoading = null; reject(new Error('Não foi possível carregar a verificação anti-robô')); };
+    document.head.append(s);
+  }));
 
   // Botão oficial do Google (Google Identity Services). Com ele, a janela de login do Google
   // diz "Fazer login em forhonorcla.com.br", e não mostra o endereço do Supabase.

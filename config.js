@@ -14,5 +14,9 @@ window.CLAN_CONFIG = {
   // Preenchido, o login usa o botão oficial do Google e a janela mostra o domínio do site
   // em vez do endereço do Supabase. Antes, adicione o domínio do site em
   // "Origens JavaScript autorizadas" desse cliente (veja o README). Vazio = login antigo.
+  // Cloudflare Turnstile → "Site Key" (é pública). É o captcha do login por e-mail.
+  // A "Secret Key" fica SÓ no Supabase (Authentication → Bot and Abuse Protection). Vazio = sem captcha.
+  turnstileSiteKey: "0x4AAAAAAGjuNI9miqZbOfWX",
+
   googleClientId: "391644068900-tjfotf5828nk8tql4adcbs4g7ai1aeft.apps.googleusercontent.com",
 };
