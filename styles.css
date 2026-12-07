@@ -1966,3 +1966,11 @@ fieldset.invalid { border-color: #ef4444; }
 .sv-diff-row s { color: var(--muted); }
 .sv-cat { white-space: nowrap; }
 .sv-ad-top { flex-wrap: wrap; row-gap: 4px; }
+
+/* ---------- Services: Pilotagem integrada ---------- */
+.sv-cat-pilot { background: rgba(201, 184, 255, .14); color: #c9b8ff; border-color: rgba(201, 184, 255, .4); }
+.sv-pw { border-color: rgba(232, 70, 31, .4); }
+.sv-pg { border-color: rgba(201, 184, 255, .3); }
+.svf { display: flex; flex-direction: column; gap: 12px; }
+.svf[hidden] { display: none; }
+.sv-empty-q { margin-top: 8px; }

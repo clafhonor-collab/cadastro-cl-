@@ -9322,6 +9322,60 @@
         ${a.status !== 'rejected' ? `<div class="row sv-actions"><span class="spacer"></span><button class="btn small ghost danger" data-sv-reject="${a.id}">Recusar</button><button class="btn small primary" data-sv-approve="${a.id}">Aprovar</button></div>` : ''}
       </article>`;
     const interestsOf = (id) => board.interests.filter((i) => i.ad_id === id);
+    // ----- Pilotagem integrada: pilotos disponíveis e "Preciso de piloto" -----
+    const me = state.me; const myId = state.user.id;
+    const amPilot = isPilot(me);
+    const pgOffers = (state.pilotage?.offers || []).filter((o) => (o.status || 'approved') === 'approved' && o.active && o.pilot_id !== myId);
+    const myPilotOffer = (state.pilotage?.offers || []).find((o) => o.pilot_id === myId);
+    const wantedOthers = state.pilotWanted ? pwOpenOthers() : [];
+    const myWanted = (state.pilotWanted?.wanted || []).find((w) => w.mine && w.status === 'open' && w.ends_on >= localDay());
+    const openOut = (state.pilotage?.requests || []).filter((r) => r.pilot_id !== myId && (r.requested_by === myId || r.account_id === myId) && r.status === 'pending');
+    const flyingMe = new Set(approvedPilotIds(myId));
+    const pgTag = (t) => `<span class="sv-cat sv-cat-pilot">${t}</span>`;
+    const askHtml = (o) => {
+      if (isPilotOnly(me)) return '<span class="muted small">Membro piloto não tem conta para ser pilotada</span>';
+      if (flyingMe.has(o.pilot_id)) return '<span class="c-yes small">✔ Já pilota a sua conta</span>';
+      if (openOut.some((r) => r.pilot_id === o.pilot_id)) return '<span class="c-gold small">⏳ Pedido enviado</span>';
+      if (openOut.length >= PILOTAGE_MAX_OPEN) return `<span class="muted small">Limite de ${PILOTAGE_MAX_OPEN} pedidos em aberto</span>`;
+      return `<button class="btn small primary" data-pg-ask="${esc(o.pilot_id)}">✈️ Solicitar pilotagem</button>`;
+    };
+    const pilotOfferCard = (o) => `<article class="card sv-ad sv-pg" data-search="${esc(norm(`${o.name} ${o.about} pilotagem piloto`))}">
+        <div class="sv-ad-top">${pgTag('✈️ Pilotagem · piloto disponível')}<span class="spacer"></span><span class="muted small">${fmtD(o.updated_at)}</span></div>
+        <h3 class="sv-title">${esc(o.name)}${o.pilot_only ? ' <span class="pilot-tag">membro piloto</span>' : ''}</h3>
+        <div class="sv-by muted small">${o.accounts ? `pilota ${plural(o.accounts, 'conta', 'contas')} no clã` : 'ainda não pilota contas no site'}</div>
+        <p class="sv-desc">${esc(o.about)}</p>
+        <div class="row sv-actions">${askHtml(o)}</div>
+      </article>`;
+    const wantedAction = (w) => (approvedPilotIds(w.account_id).includes(myId) ? '<span class="c-yes small">✔ Você já pilota esta conta</span>'
+      : !amPilot ? '<span class="muted small" title="Marque “Também sou piloto” em Editar perfil">Só pilotos podem se oferecer</span>'
+      : w.my_offer === 'pending' ? `<span class="c-yes small">✔ Você se ofereceu</span><button class="btn small ghost" data-pw-undo="${w.id}">Desistir</button>`
+      : w.my_offer === 'declined' ? '<span class="muted small">Outro piloto foi escolhido</span>'
+      : `<button class="btn small primary" data-pw-offer="${w.id}">✋ Posso pilotar</button>`);
+    const wantedCard = (w) => `<article class="card sv-ad sv-pw" data-pw="${w.id}" data-search="${esc(norm(`${w.account_name} ${w.note || ''} preciso de piloto pilotagem`))}">
+        <div class="sv-ad-top">${pgTag('🆘 Preciso de piloto')}<span class="spacer"></span><span class="muted small">${esc(pwWhen(w))}</span></div>
+        <h3 class="sv-title">${esc(w.account_name)} ${w.account_class ? classTag(w.account_class) : ''}</h3>
+        <div class="pw-period">📅 ${esc(pwPeriod(w))}</div>
+        ${w.note ? `<p class="sv-desc">${esc(w.note)}</p>` : ''}
+        <div class="row sv-actions">${wantedAction(w)}<span class="spacer"></span>${isOfficer() ? `<button class="btn small ghost danger" data-pw-remove="${w.id}" title="Moderação: tirar este anúncio">Remover</button>` : ''}</div>
+      </article>`;
+    // Meus anúncios da Pilotagem (gerenciados na página da Pilotagem)
+    const myWantedCard = (w) => `<article class="card sv-ad sv-pw">
+        <div class="sv-ad-top">${pgTag('🆘 Preciso de piloto')}<span class="spacer"></span><span class="muted small">${esc(pwWhen(w))}</span></div>
+        <h3 class="sv-title">Sua conta · 📅 ${esc(pwPeriod(w))}</h3>
+        ${w.note ? `<p class="sv-desc">${esc(w.note)}</p>` : ''}
+        <p class="sv-st small ${w.offer_count ? 'c-gold' : 'muted'}">${w.offer_count ? `✋ ${plural(w.offer_count, 'piloto se ofereceu', 'pilotos se ofereceram')}: escolha na Pilotagem` : 'Ninguém se ofereceu ainda. Os pilotos recebem o aviso no sininho.'}</p>
+        <div class="row sv-actions"><a class="btn small${w.offer_count ? ' primary' : ''}" href="#/pilotagem">${w.offer_count ? 'Ver ofertas e escolher' : 'Abrir na Pilotagem'}</a>
+          <button class="btn small" data-pw-edit="${w.id}">✎ Editar</button><span class="spacer"></span><button class="btn small ghost danger" data-pw-cancel="${w.id}">Cancelar</button></div>
+      </article>`;
+    const myPilotOfferCard = (o) => `<article class="card sv-ad sv-pg">
+        <div class="sv-ad-top">${pgTag('✈️ Seu anúncio de piloto')}<span class="spacer"></span><span class="muted small">${fmtD(o.updated_at)}</span></div>
+        <p class="sv-desc">${esc(o.pending_about || o.about)}</p>
+        <p class="sv-st small ${o.status === 'rejected' ? 'c-no' : o.status === 'pending' || o.pending_about ? 'c-gold' : o.active ? 'c-yes' : 'muted'}">${o.status === 'pending' ? '⏳ Aguardando aprovação da staff'
+          : o.status === 'rejected' ? '✖ Recusado: edite e envie de novo na Pilotagem' : o.pending_about ? '✏️ Edição aguardando a revisão da staff'
+          : o.active ? '● Aprovado: aparece para os membros' : '● Pausado'}</p>
+        <div class="row sv-actions"><a class="btn small" href="#/pilotagem">Gerenciar na Pilotagem</a></div>
+      </article>`;
+    const pgCount = wantedOthers.length + pgOffers.length;
     const count = (k) => others.filter((a) => a.category === k).length;
     const catTag = (k) => `<span class="sv-cat sv-cat-${esc(k)}">${SERVICE_CAT[k]?.icon || '🧰'} ${esc(SERVICE_CAT[k]?.label || 'Outros')}</span>`;
     const adCard = (a) => `<article class="card sv-ad${a.active ? '' : ' paused'}" data-ad="${a.id}">
@@ -9349,35 +9403,66 @@
         })() : ''}
       </article>`;
     const q = norm(SV.q);
-    const shown = others.filter((a) => (SV.cat === 'all' || a.category === SV.cat)
-      && (!q || norm(`${a.title} ${a.description} ${a.author_name} ${a.price || ''}`).includes(q)));
+    const adText = (a) => norm(`${a.title} ${a.description} ${a.author_name} ${a.price || ''} ${SERVICE_CAT[a.category]?.label || ''}`);
+    const shown = others.filter((a) => SV.cat === 'all' || a.category === SV.cat);
+    const showPg = SV.cat === 'all' || SV.cat === 'pilotagem';
+    // Em "Todos": primeiro quem precisa de piloto, depois os pilotos e os outros serviços
+    const listHtml = [
+      ...(showPg ? wantedOthers.map(wantedCard) : []),
+      ...(showPg ? pgOffers.map(pilotOfferCard) : []),
+      ...shown.map((a) => adCard(a).replace('<article class="card sv-ad', `<article data-search="${esc(adText(a))}" class="card sv-ad`)),
+    ];
+    const totalAll = others.length + pgCount;
 
     main.innerHTML = `${head}
       ${pilotCard}
       ${toReview.length ? `<h2 class="sv-h">🛡 Anúncios aguardando aprovação (${toReview.length})</h2>
         <p class="muted small" style="margin:-4px 0 8px">Só a staff vê. O anúncio (ou a edição) só aparece para os membros depois de aprovado.</p>
         <div class="sv-grid">${toReview.map(reviewCard).join('')}</div>` : ''}
-      ${mineAds.length ? `<h2 class="sv-h">Seus anúncios (${mineAds.length} de 5)</h2><div class="sv-grid">${mineAds.map(adCard).join('')}</div>` : ''}
+      ${mineAds.length || myWanted || myPilotOffer ? `<h2 class="sv-h">Seus anúncios${mineAds.length ? ` <span class="muted small">(${mineAds.length} de 5 serviços)</span>` : ''}</h2>
+        <div class="sv-grid">${myWanted ? myWantedCard(myWanted) : ''}${myPilotOffer ? myPilotOfferCard(myPilotOffer) : ''}${mineAds.map(adCard).join('')}</div>` : ''}
       <h2 class="sv-h">Anúncios dos membros</h2>
       <div class="sv-filters">
         <div class="sv-chips" role="group" aria-label="Categoria">
-          <button type="button" class="sv-chip${SV.cat === 'all' ? ' on' : ''}" data-sv-cat="all">Todos <span>${others.length}</span></button>
-          <a class="sv-chip" href="#/pilotagem">✈️ Pilotagem <span>${pilots}</span></a>
+          <button type="button" class="sv-chip${SV.cat === 'all' ? ' on' : ''}" data-sv-cat="all">Todos <span>${totalAll}</span></button>
+          <button type="button" class="sv-chip${SV.cat === 'pilotagem' ? ' on' : ''}" data-sv-cat="pilotagem">✈️ Pilotagem <span>${pgCount}</span></button>
           ${SERVICE_CATS.map((c) => `<button type="button" class="sv-chip${SV.cat === c.key ? ' on' : ''}" data-sv-cat="${c.key}">${c.icon} ${esc(c.label)} <span>${count(c.key)}</span></button>`).join('')}
         </div>
         <input type="search" id="sv-q" class="search" placeholder="Buscar serviço ou membro…" value="${esc(SV.q)}" autocomplete="off">
       </div>
-      <div id="sv-list">${shown.length ? `<div class="sv-grid">${shown.map(adCard).join('')}</div>`
-        : `<div class="card empty">${others.length ? 'Nenhum anúncio com esse filtro.' : 'Nenhum anúncio ainda. Que tal publicar o primeiro?'}</div>`}</div>
+      <div id="sv-list">${listHtml.length ? `<div class="sv-grid">${listHtml.join('')}</div>`
+        : `<div class="card empty">${totalAll ? 'Nenhum anúncio com esse filtro.' : 'Nenhum anúncio ainda. Que tal publicar o primeiro?'}</div>`}</div>
+      <p class="sv-empty-q muted small" hidden>Nenhum anúncio encontrado com essa busca.</p>
       ${rejectedAds.length ? `<details class="former-box" style="margin-top:16px"><summary>Anúncios recusados (${rejectedAds.length}) <span class="muted small">· staff</span></summary>
         <div class="sv-grid" style="margin-top:8px">${rejectedAds.map(reviewCard).join('')}</div></details>` : ''}
       <p class="muted small">Os anúncios passam pela aprovação da staff e são combinados entre os membros. Antes de passar a sua conta ou fazer um pagamento, combine tudo direitinho com a pessoa.</p>`;
 
     const refresh = async (msg) => { if (msg) toast(msg); await viewServices(); renderBell(); };
-    $('#sv-new').addEventListener('click', () => {
-      if (mineAds.length >= 5) { toast('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.', true); return; }
-      openServiceForm(null, () => refresh('Anúncio enviado! Ele aparece em Services depois que a staff aprovar.'));
-    });
+    $('#sv-new').addEventListener('click', () => openServiceForm(null, (kind) => refresh({
+      new: 'Anúncio enviado! Ele aparece em Services depois que a staff aprovar.',
+      pw: 'Anúncio publicado: os pilotos do clã já podem se oferecer',
+      po_new: 'Anúncio de piloto enviado! Ele aparece depois que a staff aprovar.',
+      po_edit: 'Edição enviada para a revisão da staff.',
+      po_resent: 'Anúncio de piloto enviado para nova aprovação da staff',
+    }[kind] || 'Anúncio atualizado'), { full: mineAds.length >= 5, wanted: myWanted, pilotOffer: myPilotOffer }));
+    // Pilotagem dentro de Services
+    main.querySelectorAll('[data-pg-ask]').forEach((b) => b.addEventListener('click', () => {
+      const o = pgOffers.find((x) => x.pilot_id === b.dataset.pgAsk);
+      if (o) openPilotageRequest(o, () => refresh(`Pedido enviado para ${o.name}. Ele recebe o aviso no sininho.`));
+    }));
+    const pwById = (id) => (state.pilotWanted?.wanted || []).find((w) => w.id === Number(id));
+    main.querySelectorAll('[data-pw-offer]').forEach((b) => b.addEventListener('click', () => openPilotWantedOffer(pwById(b.dataset.pwOffer), () => refresh('Oferta enviada: o dono da conta recebe o aviso no sininho'))));
+    main.querySelectorAll('[data-pw-undo]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api.offerPilotWanted(Number(b.dataset.pwUndo), null, false); await refresh('Oferta retirada'); } catch (e) { fail(e); }
+    }));
+    main.querySelectorAll('[data-pw-edit]').forEach((b) => b.addEventListener('click', () => openPilotWantedForm(pwById(b.dataset.pwEdit), () => refresh('Anúncio atualizado'))));
+    main.querySelectorAll('[data-pw-cancel], [data-pw-remove]').forEach((b) => b.addEventListener('click', async () => {
+      const w = pwById(b.dataset.pwCancel || b.dataset.pwRemove);
+      const mineW = !!b.dataset.pwCancel;
+      if (!(await confirmDialog(mineW ? 'Cancelar o seu anúncio de “preciso de piloto”? As ofertas dos pilotos são descartadas.'
+        : `Remover o anúncio de ${w.account_name}? (moderação da liderança)`, mineW ? 'Cancelar anúncio' : 'Remover'))) return;
+      try { await api.cancelPilotWanted(w.id); await refresh(mineW ? 'Anúncio cancelado' : 'Anúncio removido'); } catch (e) { fail(e); }
+    }));
     main.querySelectorAll('[data-sv-approve]').forEach((b) => b.addEventListener('click', async () => {
       const a = byId(b.dataset.svApprove);
       const edit = a.pending && a.status === 'approved';
@@ -9393,11 +9478,11 @@
     qInput.addEventListener('input', () => {
       SV.q = qInput.value;
       const qq = norm(SV.q);
-      main.querySelectorAll('#sv-list .sv-ad').forEach((el) => {
-        const a = others.find((x) => x.id === Number(el.dataset.ad));
-        el.hidden = !!qq && !norm(`${a.title} ${a.description} ${a.author_name} ${a.price || ''}`).includes(qq);
-      });
+      const cards = [...main.querySelectorAll('#sv-list .sv-ad')];
+      cards.forEach((el) => { el.hidden = !!qq && !(el.dataset.search || '').includes(qq); });
+      $('.sv-empty-q').hidden = !qq || !cards.length || cards.some((el) => !el.hidden);
     });
+    if (SV.q) qInput.dispatchEvent(new Event('input'));
     const byId = (id) => board.ads.find((a) => a.id === Number(id));
     main.querySelectorAll('[data-sv-edit]').forEach((b) => b.addEventListener('click', () => openServiceForm(byId(b.dataset.svEdit), (kind) => refresh({
       edit: 'Edição enviada para a revisão da staff. Até lá, os membros continuam vendo o texto aprovado.',
@@ -9431,41 +9516,105 @@
     markScrollHints(main);
   }
 
-  function openServiceForm(ad0, after) {
+  function openServiceForm(ad0, after, ctx = {}) {
     // Edição de anúncio aprovado que ainda está em revisão: o formulário mostra o texto novo
     const ad = ad0 && ad0.pending && (ad0.status || 'approved') === 'approved' ? { ...ad0, ...ad0.pending } : ad0;
+    const isNew = !ad0;
+    const me = state.me;
+    const canWant = isNew && !isPilotOnly(me) && !!state.pilotWanted;
+    const today = localDay();
+    const max = new Date(Date.parse(today) + 120 * 86400000).toISOString().slice(0, 10);
     openDialog(`<form class="stack" id="sv-form" novalidate>
         <h2>${ad ? 'Editar anúncio' : 'Publicar anúncio'}</h2>
-        <div class="field"><label for="sv-cat">Categoria</label>
+        <div class="field"><label for="sv-cat">${isNew ? 'Tipo de anúncio' : 'Categoria'}</label>
           <select id="sv-cat" required><option value="">Escolha…</option>
-            ${SERVICE_CATS.map((c) => `<option value="${c.key}" ${ad?.category === c.key ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
-          <span class="muted small">Pilotagem tem um módulo próprio: <a href="#/pilotagem">abrir a Pilotagem</a>.</span></div>
-        <div class="field"><label for="sv-title">Título</label>
-          <input id="sv-title" maxlength="80" required value="${esc(ad?.title || '')}" placeholder="Ex.: Farm de DG no Inferno 4"></div>
-        <div class="field"><label for="sv-desc">Descrição</label>
-          <textarea id="sv-desc" rows="4" maxlength="600" required placeholder="O que você faz, quando pode e como funciona.">${esc(ad?.description || '')}</textarea>
-          <span class="muted small" id="sv-desc-n"></span></div>
-        <div class="field"><label for="sv-price">Preço <span class="muted small">(opcional)</span></label>
-          <input id="sv-price" maxlength="60" value="${esc(ad?.price || '')}" placeholder="Ex.: 300 platina, a combinar"></div>
-        <div class="field"><label for="sv-contact">Como falar com você <span class="muted small">(opcional)</span></label>
-          <input id="sv-contact" maxlength="100" value="${esc(ad?.contact || '')}" placeholder="Ex.: Discord fulano, ou me chama no jogo"></div>
-        <label class="check-line"><input type="checkbox" id="sv-active" ${!ad || ad.active ? 'checked' : ''}> <span>Anúncio ativo (aparece para os membros)</span></label>
-        <p class="muted small" style="margin:0">🛡 A staff aprova o anúncio antes de ele aparecer para os membros.${ad0 && (ad0.status || 'approved') === 'approved' ? ' Edições também passam pela staff: até lá, os membros continuam vendo o texto aprovado.' : ''}
-          Todos os membros veem o anúncio com o seu nome. Não coloque telefone nem senha: quem tiver interesse avisa você pelo botão “Tenho interesse”.</p>
-        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary">${ad ? 'Salvar' : 'Publicar'}</button></div>
+            ${isNew ? `<optgroup label="Pilotagem">
+                ${canWant ? `<option value="pw" ${ctx.wanted ? 'disabled' : ''}>🆘 Preciso de piloto para a minha conta${ctx.wanted ? ' (você já tem um aberto)' : ''}</option>` : ''}
+                ${isPilot(me) ? `<option value="po">✈️ ${ctx.pilotOffer ? 'Editar meu anúncio de piloto' : 'Oferecer meus serviços de piloto'}</option>` : ''}
+              </optgroup>
+              <optgroup label="Serviços">` : ''}
+            ${SERVICE_CATS.map((c) => `<option value="${c.key}" ${ad?.category === c.key ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}
+            ${isNew ? '</optgroup>' : ''}</select>
+          ${isNew && ctx.full ? '<span class="muted small c-no" id="sv-full">Você já tem 5 anúncios de serviço: exclua um para publicar outro. “Preciso de piloto” não entra nesse limite.</span>' : ''}</div>
+        <div class="svf svf-svc">
+          <div class="field"><label for="sv-title">Título</label>
+            <input id="sv-title" maxlength="80" required value="${esc(ad?.title || '')}" placeholder="Ex.: Farm de DG no Inferno 4"></div>
+          <div class="field"><label for="sv-desc">Descrição</label>
+            <textarea id="sv-desc" rows="4" maxlength="600" required placeholder="O que você faz, quando pode e como funciona.">${esc(ad?.description || '')}</textarea>
+            <span class="muted small" id="sv-desc-n"></span></div>
+          <div class="field"><label for="sv-price">Preço <span class="muted small">(opcional)</span></label>
+            <input id="sv-price" maxlength="60" value="${esc(ad?.price || '')}" placeholder="Ex.: 300 platina, a combinar"></div>
+          <div class="field"><label for="sv-contact">Como falar com você <span class="muted small">(opcional)</span></label>
+            <input id="sv-contact" maxlength="100" value="${esc(ad?.contact || '')}" placeholder="Ex.: Discord fulano, ou me chama no jogo"></div>
+          <label class="check-line"><input type="checkbox" id="sv-active" ${!ad || ad.active ? 'checked' : ''}> <span>Anúncio ativo (aparece para os membros)</span></label>
+          <p class="muted small" style="margin:0">🛡 A staff aprova o anúncio antes de ele aparecer para os membros.${ad0 && (ad0.status || 'approved') === 'approved' ? ' Edições também passam pela staff: até lá, os membros continuam vendo o texto aprovado.' : ''}
+            Todos os membros veem o anúncio com o seu nome. Não coloque telefone nem senha: quem tiver interesse avisa você pelo botão “Tenho interesse”.</p>
+        </div>
+        ${canWant ? `<div class="svf svf-pw" hidden>
+          <p class="muted small" style="margin:0">Vai viajar ou ficar um tempo sem jogar? Os pilotos do clã veem o anúncio, recebem o aviso no sininho e se oferecem. Você escolhe quem vai pilotar a sua conta (${esc(displayName(me))}). Este anúncio aparece na hora, sem aprovação.</p>
+          <div class="row pw-dates">
+            <div class="field"><label for="svw-start">De</label><input type="date" id="svw-start" required min="${today}" max="${max}"></div>
+            <div class="field"><label for="svw-end">Até</label><input type="date" id="svw-end" required min="${today}"></div>
+          </div>
+          <span class="muted small" id="svw-len"></span>
+          <div class="field"><label for="svw-note">Recado <span class="muted small">(opcional)</span></label>
+            <textarea id="svw-note" rows="3" maxlength="300" placeholder="Ex.: vou viajar, preciso de alguém para as Guerras e a Vigília à noite."></textarea></div>
+        </div>` : ''}
+        <div class="row end"><button type="button" class="btn ghost" data-close>Cancelar</button><button type="submit" class="btn primary" id="sv-submit">${ad ? 'Salvar' : 'Publicar'}</button></div>
       </form>`, (d) => {
+      const sel = $('#sv-cat', d);
       const desc = $('#sv-desc', d);
       const upd = () => { $('#sv-desc-n', d).textContent = `${desc.value.trim().length} de 600 caracteres (mínimo 10)`; };
       desc.addEventListener('input', upd); upd();
+      // Muda o layout conforme o tipo: "Preciso de piloto" tem datas e recado
+      const setMode = () => {
+        const pw = sel.value === 'pw';
+        d.querySelectorAll('.svf-svc input, .svf-svc textarea').forEach((el) => { el.disabled = pw; });
+        $('.svf-svc', d).hidden = pw;
+        const box = $('.svf-pw', d);
+        if (box) { box.hidden = !pw; box.querySelectorAll('input, textarea').forEach((el) => { el.disabled = !pw; }); }
+        $('#sv-submit', d).textContent = pw ? 'Publicar anúncio' : ad ? 'Salvar' : 'Publicar';
+        $('h2', d).textContent = pw ? '🆘 Preciso de piloto' : ad ? 'Editar anúncio' : 'Publicar anúncio';
+      };
+      setMode();
+      sel.addEventListener('change', () => {
+        if (sel.value === 'po') { // anúncio de piloto: formulário próprio (passa pela staff)
+          const offer = ctx.pilotOffer || null;
+          dlg.close();
+          openPilotOfferForm(offer, (kind) => after(kind ? `po_${kind}` : 'po'));
+          return;
+        }
+        setMode();
+      });
+      const st = $('#svw-start', d); const en = $('#svw-end', d);
+      if (st) {
+        const updW = () => {
+          if (st.value) en.min = st.value;
+          const n = st.value && en.value ? Math.round((Date.parse(en.value) - Date.parse(st.value)) / 86400000) + 1 : 0;
+          $('#svw-len', d).textContent = n > 0 ? `${plural(n, 'dia', 'dias')} de pilotagem${n > 91 ? ' · máximo de 90 dias' : ''}` : '';
+        };
+        st.addEventListener('change', () => { if (en.value && en.value < st.value) en.value = st.value; updW(); });
+        en.addEventListener('change', updW);
+      }
       $('#sv-form', d).addEventListener('submit', async (e) => {
         e.preventDefault();
         if (!validateForm(e.target)) return;
-        const o = { category: $('#sv-cat', d).value, title: $('#sv-title', d).value.trim(), description: desc.value.trim(),
+        const btn = $('#sv-submit', d);
+        if (sel.value === 'pw') {
+          if (en.value < st.value) { toast('A data final precisa ser depois da inicial', true); return; }
+          if ((Date.parse(en.value) - Date.parse(st.value)) / 86400000 > 90) { toast('O período pode ter no máximo 90 dias', true); return; }
+          btn.disabled = true;
+          try { await api.savePilotWanted(null, st.value, en.value, $('#svw-note', d).value.trim()); dlg.close(); await after('pw'); }
+          catch (err) { fail(err); btn.disabled = false; }
+          return;
+        }
+        if (isNew && ctx.full) { toast('Limite de 5 anúncios por pessoa. Exclua um para publicar outro.', true); return; }
+        const o = { category: sel.value, title: $('#sv-title', d).value.trim(), description: desc.value.trim(),
           price: $('#sv-price', d).value.trim(), contact: $('#sv-contact', d).value.trim(), active: $('#sv-active', d).checked };
         if (o.title.length < 3) { toast('O título precisa ter pelo menos 3 caracteres', true); return; }
         if (o.description.length < 10) { toast('Escreva uma descrição com pelo menos 10 caracteres', true); return; }
-        const btn = e.submitter || $('button[type=submit]', d); btn.disabled = true;
-        // O que aconteceu: 'edit' (edição de aprovado em revisão), 'resent' (volta para a fila), '' (só ativo/pausado)
+        btn.disabled = true;
+        // O que aconteceu: 'new', 'edit' (edição de aprovado em revisão), 'resent' (volta para a fila), '' (só ativo/pausado)
         const same = ad && ['category', 'title', 'description'].every((k) => (ad[k] || '') === (o[k] || '')) && (ad.price || '') === o.price && (ad.contact || '') === o.contact;
         const kind = !ad0 ? 'new' : (ad0.status || 'approved') === 'approved' ? (same ? '' : 'edit') : 'resent';
         try { await api.saveServiceAd(ad0?.id || null, o); dlg.close(); await after(kind); }
@@ -11077,7 +11226,7 @@
       if (key === 'past') await viewEvents(true);
       else if (key === 'news') await viewNews();
       else if (key === 'utils') viewUtils();
-      else if (key === 'services') await viewServices(sv && sv[1] ? Number(sv[1]) : null);
+      else if (key === 'services') { SV.cat = 'all'; SV.q = ''; await viewServices(sv && sv[1] ? Number(sv[1]) : null); }
       else if (key === 'pilotage') await viewPilotage(pg ? decodeURIComponent(pg[1]) : null);
       else if (key === 'settings') await viewMySettings(ms[1] ? decodeURIComponent(ms[1]) : null);
       else if (key === 'raffle') await viewRaffle();
