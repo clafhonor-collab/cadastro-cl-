@@ -4597,7 +4597,7 @@
       <section class="fq-sec" aria-labelledby="fq-due-h">
         <div class="fq-sec-head">
           <h2 id="fq-due-h">Quem cobrar${due.length ? ` <span class="muted">(${due.length})</span>` : ''}</h2>
-          ${due.length ? '<button type="button" class="btn small" id="fq-copy-due">Copiar lista para o WhatsApp</button>' : ''}
+          ${due.length ? '<button type="button" class="btn small" id="fq-copy-due" title="Copiar lista para o WhatsApp">Copiar lista<span class="hide-m"> para o WhatsApp</span></button>' : ''}
         </div>
         <div class="card fq-due">
         <p class="muted small">Abaixo de 50% de frequência ou que confirmaram e faltaram 2 vezes ou mais, contando só quem tem pelo menos ${FQ_MIN} eventos registrados.</p>
@@ -9515,6 +9515,10 @@
     const totalAll = others.length + pgCount;
 
     const adsTotal = myAdsTotal();
+    // Novidades nos meus anúncios: interessados novos ou pilotos que se ofereceram
+    const mineNews = board.interests.some((i) => !i.seen_at) || (state.pilotWanted?.offers || []).some((o) => !o.seen_at && o.status === 'pending')
+      || mineAds.some((a) => a.status === 'rejected' || a.edit_note);
+    const mineOpen = SV.mineOpen ?? (!matchMedia('(max-width: 760px)').matches || mineNews);
     main.innerHTML = `${head}
       <p class="small rc-note limit-note">📏 <b>Limite:</b> cada pessoa pode ter até <b>${ADS_MAX} anúncios em Services</b>, somando serviços, anúncio de piloto e “Preciso de piloto”, com <b>1 anúncio por tipo</b>.
         Você tem <b>${adsTotal} de ${ADS_MAX}</b>${adsTotal >= ADS_MAX ? ': exclua um para publicar outro' : ''}.</p>
@@ -9522,8 +9526,9 @@
       ${toReview.length ? `<h2 class="sv-h">🛡 Anúncios aguardando aprovação (${toReview.length})</h2>
         <p class="muted small" style="margin:-4px 0 8px">Só a staff vê. O anúncio (ou a edição) só aparece para os membros depois de aprovado.</p>
         <div class="sv-grid">${toReview.map(reviewCard).join('')}</div>` : ''}
-      ${mineAds.length || myWanted || myPilotOffer ? `<h2 class="sv-h">Seus anúncios <span class="muted small">(${myAdsTotal()} de ${ADS_MAX} · 1 por tipo)</span></h2>
-        <div class="sv-grid">${myWanted ? myWantedCard(myWanted) : ''}${myPilotOffer ? myPilotOfferCard(myPilotOffer) : ''}${mineAds.map(adCard).join('')}</div>` : ''}
+      ${mineAds.length || myWanted || myPilotOffer ? `<details class="sv-mine"${mineOpen ? ' open' : ''}>
+        <summary class="sv-h">Seus anúncios <span class="muted small">(${myAdsTotal()} de ${ADS_MAX} · 1 por tipo)</span>${mineNews ? ' <span class="badge">novo</span>' : ''}</summary>
+        <div class="sv-grid">${myWanted ? myWantedCard(myWanted) : ''}${myPilotOffer ? myPilotOfferCard(myPilotOffer) : ''}${mineAds.map(adCard).join('')}</div></details>` : ''}
       <h2 class="sv-h">Anúncios dos membros</h2>
       <div class="sv-filters">
         <div class="sv-chips" role="group" aria-label="Categoria">
@@ -9578,6 +9583,7 @@
       if (a) openServiceReject(a, () => refresh(a.pending && a.status === 'approved' ? 'Edição recusada' : 'Anúncio recusado'));
     }));
     main.querySelectorAll('[data-sv-cat]').forEach((b) => b.addEventListener('click', () => { SV.cat = b.dataset.svCat; viewServices(); }));
+    $('.sv-mine')?.addEventListener('toggle', (e) => { SV.mineOpen = e.target.open; });
     const qInput = $('#sv-q');
     qInput.addEventListener('input', () => {
       SV.q = qInput.value;
@@ -9948,9 +9954,9 @@
     const pwMine = !PW ? '<p class="muted small" style="margin:0">Ainda não ativado: o líder precisa rodar o arquivo <b>supabase/pilotagem_procura.sql</b> no Supabase.</p>'
       : isPilotOnly(me) ? '<p class="muted small" style="margin:0">Como membro piloto, você não tem conta própria para ser pilotada.</p>'
       : myOpen ? `<div class="pw-box">
-          <div class="row" style="gap:8px;flex-wrap:wrap"><b>📅 ${esc(pwPeriod(myOpen))}</b><span class="muted small">${esc(pwWhen(myOpen))}</span><span class="spacer"></span>
-            <button class="btn small" data-pw-edit="${myOpen.id}">✎ Editar</button><button class="btn small ghost danger" data-pw-cancel="${myOpen.id}">Cancelar anúncio</button></div>
+          <div class="pw-box-top"><b>📅 ${esc(pwPeriod(myOpen))}</b><span class="muted small">${esc(pwWhen(myOpen))}</span></div>
           ${myOpen.note ? `<p class="pg-about" style="margin:6px 0 0">${esc(myOpen.note)}</p>` : ''}
+          <div class="row pw-box-actions"><button class="btn small" data-pw-edit="${myOpen.id}">✎ Editar</button><button class="btn small ghost danger" data-pw-cancel="${myOpen.id}">Cancelar anúncio</button></div>
           <h3 class="pw-h">Pilotos que se ofereceram (${offersOf(myOpen.id).length})</h3>
           ${offersOf(myOpen.id).length ? `<div>${offersOf(myOpen.id).map(pwOfferRow).join('')}</div>
             <p class="muted small" style="margin:6px 0 0">Ao escolher, o piloto passa a pilotar a sua conta e pode responder aos eventos por ela. Quando você voltar, tire o piloto em <b>Meu perfil → Pilotos</b>.</p>`
@@ -11363,7 +11369,7 @@
       if (key === 'past') await viewEvents(true);
       else if (key === 'news') await viewNews();
       else if (key === 'utils') viewUtils();
-      else if (key === 'services') { SV.cat = 'all'; SV.q = ''; await viewServices(sv && sv[1] ? Number(sv[1]) : null); }
+      else if (key === 'services') { SV.cat = 'all'; SV.q = ''; SV.mineOpen = undefined; await viewServices(sv && sv[1] ? Number(sv[1]) : null); }
       else if (key === 'pilotage') await viewPilotage(pg ? decodeURIComponent(pg[1]) : null);
       else if (key === 'settings') await viewMySettings(ms[1] ? decodeURIComponent(ms[1]) : null);
       else if (key === 'raffle') await viewRaffle();

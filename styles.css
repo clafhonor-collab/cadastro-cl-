@@ -2068,3 +2068,20 @@ body.staff-zone .card:hover { border-color: #3a3a42; }
 body.staff-zone .nav a.active { color: var(--gold); }
 body.staff-zone #app::before { content: ""; position: fixed; inset: 0 0 auto 0; height: 2px; z-index: 11; pointer-events: none;
   background: linear-gradient(90deg, transparent, rgba(220, 170, 82, .7), transparent); }
+
+/* ---------- Celular: ajustes da revisão de Services, Pilotagem e Frequência ---------- */
+.sv-mine { margin: 0; }
+.sv-mine > summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; cursor: pointer; list-style: none; }
+.sv-mine > summary::-webkit-details-marker { display: none; }
+.sv-mine > summary::before { content: "▸"; color: var(--gold); transition: transform .15s; display: inline-block; }
+.sv-mine[open] > summary::before { transform: rotate(90deg); }
+.pw-box-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.pw-box-actions { gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.fq-sec-head h2 { flex: 1 1 auto; white-space: nowrap; }
+@media (max-width: 760px) {
+  .sv-pilot-body > .muted.small { display: none; }
+  .sv-pilot { padding: 12px 14px; gap: 12px; margin-bottom: 14px; }
+  .sv-pilot-ic { font-size: 1.6rem; }
+  .fq-sec-head .btn { margin-left: auto; }
+}
+@media (max-width: 760px) { .hide-m { display: none; } }
